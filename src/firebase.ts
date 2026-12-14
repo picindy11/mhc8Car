@@ -6,6 +6,7 @@ import {
   indexedDBLocalPersistence,
   onAuthStateChanged,
   setPersistence,
+  signInAnonymously,
   signInWithPopup,
   signOut,
   User,
@@ -147,8 +148,11 @@ export async function signOutCloudGoogle(): Promise<void> {
   await signOut(auth);
 }
 
+export type CloudSyncStatus = 'connecting' | 'connected' | 'disconnected';
+
 export interface CloudSyncCallbacks {
   onAuthChanged: (user: User | null) => void;
+  onSyncStatusChanged?: (status: CloudSyncStatus, detail?: string, isAnonymous?: boolean) => void;
   onSyncError: (message: string, rawErr?: unknown) => void;
   onBookingsSnapshot: (items: BookingRecord[]) => void;
   onVehicleLogsSnapshot: (items: VehicleLogEntry[]) => void;
@@ -195,8 +199,8 @@ function stripFirestoreMeta<T extends Record<string, any>>(data: T): T {
 }
 
 async function seedInitialCloudDataIfNeeded(callbacks: CloudSyncCallbacks): Promise<void> {
-  const uid = auth.currentUser?.uid;
-  if (!uid || !auth.currentUser?.emailVerified) return;
+  const uid = getCloudSyncUid();
+  if (!uid) return;
 
   const seedRef = doc(db, 'appConfig', 'seedMeta');
   let seedExists = false;
@@ -239,7 +243,12 @@ async function seedInitialCloudDataIfNeeded(callbacks: CloudSyncCallbacks): Prom
   writes.push(writeAnnouncementDoc(seed.announcement));
   writes.push(writeTelegramDoc(seed.telegram));
 
-  await Promise.all(writes);
+  const results = await Promise.allSettled(writes);
+  const failedWrites = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+  if (failedWrites.length > 0) {
+    console.warn(`Initial cloud seed had ${failedWrites.length} partial write warning(s):`, failedWrites[0].reason);
+  }
+
   try {
     await setDoc(seedRef, {
       orgCode: 'mhc8',
@@ -254,34 +263,67 @@ async function seedInitialCloudDataIfNeeded(callbacks: CloudSyncCallbacks): Prom
 }
 
 export function startCloudAuthAndRealtimeSync(callbacks: CloudSyncCallbacks): () => void {
-  const unsubAuth = onAuthStateChanged(auth, async (user) => {
-    stopCloudListeners();
-    callbacks.onAuthChanged(user);
+  let authEpoch = 0;
+  let attemptedAnonSignIn = false;
 
-    if (!user || !user.emailVerified) {
+  const unsubAuth = onAuthStateChanged(auth, async (user) => {
+    const myEpoch = ++authEpoch;
+    stopCloudListeners();
+
+    if (!user) {
+      if (!attemptedAnonSignIn) {
+        attemptedAnonSignIn = true;
+        callbacks.onSyncStatusChanged?.('connecting', 'กำลังเชื่อมต่ออัตโนมัติ...', true);
+        try {
+          await signInAnonymously(auth);
+          return;
+        } catch (anonErr) {
+          console.info('Automatic anonymous cloud sign-in not enabled; falling back to Google login.', anonErr);
+        }
+      }
+      if (myEpoch !== authEpoch) return;
+      callbacks.onAuthChanged(null);
+      callbacks.onSyncStatusChanged?.('disconnected', '', false);
       return;
     }
+
+    const sessionLabel = user.isAnonymous
+      ? 'ซิงก์อัตโนมัติทุกเครื่อง'
+      : user.email || 'Google Account';
+    callbacks.onAuthChanged(user);
+    callbacks.onSyncStatusChanged?.('connecting', sessionLabel, user.isAnonymous);
 
     try {
       await seedInitialCloudDataIfNeeded(callbacks);
     } catch (err) {
-      callbacks.onSyncError('ไม่สามารถเริ่มต้นข้อมูลคลาวด์ได้', err);
-      return;
+      console.warn('Initial cloud data check/seed failed; continuing with realtime listeners:', err);
     }
+
+    if (myEpoch !== authEpoch) return;
+
+    let primarySyncConfirmed = false;
 
     const listenCollection = (
       colName: string,
       maxDocs: number,
-      onData: (docs: Record<string, any>[]) => void
+      onData: (docs: Record<string, any>[]) => void,
+      isPrimary = false
     ) => {
       const q = query(collection(db, colName), where('orgCode', '==', 'mhc8'), limit(maxDocs));
       const unsub = onSnapshot(
         q,
         (snapshot) => {
+          if (myEpoch !== authEpoch) return;
           const items = snapshot.docs.map((d) => stripFirestoreMeta(d.data()));
+          if (isPrimary && !primarySyncConfirmed) {
+            primarySyncConfirmed = true;
+            callbacks.onSyncStatusChanged?.('connected', sessionLabel, user.isAnonymous);
+          }
           onData(items);
         },
         (error) => {
+          if (myEpoch !== authEpoch) return;
+          callbacks.onSyncStatusChanged?.('disconnected', 'sync_error', user.isAnonymous);
           callbacks.onSyncError(`ซิงก์ข้อมูล ${colName} ไม่สำเร็จ`, error);
           handleFirestoreError(error, OperationType.LIST, colName);
         }
@@ -289,12 +331,27 @@ export function startCloudAuthAndRealtimeSync(callbacks: CloudSyncCallbacks): ()
       activeUnsubs.push(unsub);
     };
 
-    listenCollection('bookings', 300, (items) => {
-      callbacks.onBookingsSnapshot(items as BookingRecord[]);
-    });
+    listenCollection(
+      'bookings',
+      300,
+      (items) => {
+        const sorted = [...items].sort((a, b) => {
+          const ta = new Date(a.createdAt || a.startDate || 0).getTime() || 0;
+          const tb = new Date(b.createdAt || b.startDate || 0).getTime() || 0;
+          return ta - tb;
+        });
+        callbacks.onBookingsSnapshot(sorted as BookingRecord[]);
+      },
+      true
+    );
 
     listenCollection('vehicleLogs', 300, (items) => {
-      callbacks.onVehicleLogsSnapshot(items as VehicleLogEntry[]);
+      const sorted = [...items].sort((a, b) => {
+        const ta = new Date(a.createdAt || a.departDate || 0).getTime() || 0;
+        const tb = new Date(b.createdAt || b.departDate || 0).getTime() || 0;
+        return ta - tb;
+      });
+      callbacks.onVehicleLogsSnapshot(sorted as VehicleLogEntry[]);
     });
 
     listenCollection('logbookSettings', 120, (items) => {
@@ -359,19 +416,26 @@ export function startCloudAuthAndRealtimeSync(callbacks: CloudSyncCallbacks): ()
   });
 
   return () => {
+    authEpoch += 1;
     unsubAuth();
     stopCloudListeners();
   };
 }
 
-function getVerifiedUid(): string | null {
-  if (!auth.currentUser || !auth.currentUser.emailVerified) return null;
-  return auth.currentUser.uid;
+export function getCloudSyncUid(): string | null {
+  return auth.currentUser?.uid || null;
+}
+
+function requireCloudSyncUid(): string {
+  const uid = getCloudSyncUid();
+  if (!uid) {
+    throw new Error('NOT_AUTHENTICATED');
+  }
+  return uid;
 }
 
 export async function writeBookingDoc(b: BookingRecord): Promise<void> {
-  const uid = getVerifiedUid();
-  if (!uid) return;
+  const uid = requireCloudSyncUid();
   const safeId = toSafeFirestoreId(b.id, 'bk');
   const validStatus = ['pending', 'approved', 'completed', 'rejected'].includes(b.status)
     ? b.status
@@ -412,8 +476,7 @@ export async function writeBookingDoc(b: BookingRecord): Promise<void> {
 }
 
 export async function deleteBookingDoc(id: string): Promise<void> {
-  const uid = getVerifiedUid();
-  if (!uid) return;
+  const uid = requireCloudSyncUid();
   const safeId = toSafeFirestoreId(id, 'bk');
   try {
     await deleteDoc(doc(db, 'bookings', safeId));
@@ -423,8 +486,7 @@ export async function deleteBookingDoc(id: string): Promise<void> {
 }
 
 export async function writeVehicleLogDoc(l: VehicleLogEntry): Promise<void> {
-  const uid = getVerifiedUid();
-  if (!uid) return;
+  const uid = requireCloudSyncUid();
   const safeId = toSafeFirestoreId(l.id, 'lg');
   const cleanBills = Array.isArray(l.bills)
     ? l.bills.slice(0, 30).map((item) => ({
@@ -467,8 +529,7 @@ export async function writeVehicleLogDoc(l: VehicleLogEntry): Promise<void> {
 }
 
 export async function deleteVehicleLogDoc(id: string): Promise<void> {
-  const uid = getVerifiedUid();
-  if (!uid) return;
+  const uid = requireCloudSyncUid();
   const safeId = toSafeFirestoreId(id, 'lg');
   try {
     await deleteDoc(doc(db, 'vehicleLogs', safeId));
@@ -478,8 +539,7 @@ export async function deleteVehicleLogDoc(id: string): Promise<void> {
 }
 
 export async function writeLogbookSettingDoc(s: LogbookHeaderSettings): Promise<void> {
-  const uid = getVerifiedUid();
-  if (!uid) return;
+  const uid = requireCloudSyncUid();
   const safeId = normalizeLogbookKey(s.id);
   const payload = {
     orgCode: 'mhc8',
@@ -505,8 +565,7 @@ export async function writeLogbookSettingDoc(s: LogbookHeaderSettings): Promise<
 }
 
 export async function writeForm4RecordDoc(r: Form4Record): Promise<void> {
-  const uid = getVerifiedUid();
-  if (!uid) return;
+  const uid = requireCloudSyncUid();
   const safeId = toSafeFirestoreId(r.id, 'f4');
   const cleanRows = Array.isArray(r.rows) ? r.rows.slice(0, 100) : [];
   const payload = {
@@ -527,8 +586,7 @@ export async function writeForm4RecordDoc(r: Form4Record): Promise<void> {
 }
 
 export async function writeAnnualSummaryDoc(a: AnnualSummaryRecord): Promise<void> {
-  const uid = getVerifiedUid();
-  if (!uid) return;
+  const uid = requireCloudSyncUid();
   const safeId = toSafeFirestoreId(a.id, 'ann');
   const payload = {
     orgCode: 'mhc8',
@@ -549,8 +607,7 @@ export async function writeAnnualSummaryDoc(a: AnnualSummaryRecord): Promise<voi
 }
 
 export async function writeStaffMemberDoc(s: StaffMember): Promise<void> {
-  const uid = getVerifiedUid();
-  if (!uid) return;
+  const uid = requireCloudSyncUid();
   const safeId = toSafeFirestoreId(s.id, 'st');
   const payload = {
     orgCode: 'mhc8',
@@ -570,8 +627,7 @@ export async function writeStaffMemberDoc(s: StaffMember): Promise<void> {
 }
 
 export async function deleteStaffMemberDoc(id: string): Promise<void> {
-  const uid = getVerifiedUid();
-  if (!uid) return;
+  const uid = requireCloudSyncUid();
   const safeId = toSafeFirestoreId(id, 'st');
   try {
     await deleteDoc(doc(db, 'staffDirectory', safeId));
@@ -581,8 +637,7 @@ export async function deleteStaffMemberDoc(id: string): Promise<void> {
 }
 
 export async function writeStaffAccountDoc(u: UserAccount): Promise<void> {
-  const uid = getVerifiedUid();
-  if (!uid) return;
+  const uid = requireCloudSyncUid();
   const safeId = toSafeFirestoreId(u.id, 'usr');
   const validRole = ['super_admin', 'vehicle_admin', 'user'].includes(u.role) ? u.role : 'user';
   const payload = {
@@ -605,8 +660,7 @@ export async function writeStaffAccountDoc(u: UserAccount): Promise<void> {
 }
 
 export async function deleteStaffAccountDoc(id: string): Promise<void> {
-  const uid = getVerifiedUid();
-  if (!uid) return;
+  const uid = requireCloudSyncUid();
   const safeId = toSafeFirestoreId(id, 'usr');
   try {
     await deleteDoc(doc(db, 'staffAccounts', safeId));
@@ -616,8 +670,7 @@ export async function deleteStaffAccountDoc(id: string): Promise<void> {
 }
 
 export async function writeOfficialDoc(off: OfficialInfo): Promise<void> {
-  const uid = getVerifiedUid();
-  if (!uid) return;
+  const uid = requireCloudSyncUid();
   const safeId = toSafeFirestoreId(off.id, 'off');
   const payload = {
     orgCode: 'mhc8',
@@ -637,8 +690,7 @@ export async function writeOfficialDoc(off: OfficialInfo): Promise<void> {
 }
 
 export async function deleteOfficialDoc(id: string): Promise<void> {
-  const uid = getVerifiedUid();
-  if (!uid) return;
+  const uid = requireCloudSyncUid();
   const safeId = toSafeFirestoreId(id, 'off');
   try {
     await deleteDoc(doc(db, 'authorizedOfficials', safeId));
@@ -648,8 +700,7 @@ export async function deleteOfficialDoc(id: string): Promise<void> {
 }
 
 export async function writeAnnouncementDoc(ann: AppState['announcement']): Promise<void> {
-  const uid = getVerifiedUid();
-  if (!uid) return;
+  const uid = requireCloudSyncUid();
   const payload = {
     orgCode: 'mhc8',
     id: 'announcement',
@@ -671,8 +722,7 @@ export async function writeAnnouncementDoc(ann: AppState['announcement']): Promi
 }
 
 export async function writeTelegramDoc(tg: AppState['telegram']): Promise<void> {
-  const uid = getVerifiedUid();
-  if (!uid) return;
+  const uid = requireCloudSyncUid();
   const payload = {
     orgCode: 'mhc8',
     id: 'telegram',

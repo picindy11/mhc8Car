@@ -4,7 +4,11 @@ import {
   LOCKED_VEHICLES,
   OfficialInfo,
 } from '../data/constants';
-import { startCloudAuthAndRealtimeSync } from '../../firebase';
+import {
+  startCloudAuthAndRealtimeSync,
+  writeBookingDoc,
+  writeVehicleLogDoc,
+} from '../../firebase';
 import * as core from './coreAndAuth';
 import * as fuelDash from './fuelHotelsDashboard';
 import * as logForm4 from './logbookAndForm4';
@@ -1211,19 +1215,67 @@ export function initLegacyApp(): () => void {
 
   const unsubCloud = startCloudAuthAndRealtimeSync({
     onAuthChanged: (user) => {
-      const ok = Boolean(user && user.emailVerified);
-      updateCloudSyncUI(ok, user?.email || '');
+      if (!user) {
+        updateCloudSyncUI('disconnected', '', false);
+      }
+    },
+    onSyncStatusChanged: (status, detail, isAnonymous) => {
+      updateCloudSyncUI(status, detail || '', Boolean(isAnonymous));
     },
     onSyncError: (msg) => {
       showToast(msg, 'warning');
     },
     onBookingsSnapshot: (items) => {
-      appState.bookings = items;
+      let nextBookings = items;
+      if (localStorage.getItem('mhc8_bookings_reconciled_v1') !== '1') {
+        const cloudIds = new Set(items.map((b) => b.id));
+        const localOnly = appState.bookings.filter(
+          (b) => b && b.id && !b.id.startsWith('bk_demo_') && !cloudIds.has(b.id)
+        );
+        if (localOnly.length > 0) {
+          localOnly.forEach((b) => {
+            void writeBookingDoc(b).catch((err) => {
+              console.warn('Reconcile local booking to cloud warning:', err);
+            });
+          });
+          nextBookings = [...items, ...localOnly].sort((a, b) => {
+            const ta = new Date(a.createdAt || a.startDate || 0).getTime() || 0;
+            const tb = new Date(b.createdAt || b.startDate || 0).getTime() || 0;
+            return ta - tb;
+          });
+        }
+        try {
+          localStorage.setItem('mhc8_bookings_reconciled_v1', '1');
+        } catch {
+          // ignore storage quota errors
+        }
+      }
+      appState.bookings = nextBookings;
       window.CloudDB.saveAll();
       refreshAllOpenViewsFromCloud();
     },
     onVehicleLogsSnapshot: (items) => {
-      appState.vehicleLogs = items;
+      let nextLogs = items;
+      if (localStorage.getItem('mhc8_logs_reconciled_v1') !== '1') {
+        const cloudIds = new Set(items.map((l) => l.id));
+        const localOnly = appState.vehicleLogs.filter(
+          (l) => l && l.id && !l.id.startsWith('lg_demo_') && !cloudIds.has(l.id)
+        );
+        if (localOnly.length > 0) {
+          localOnly.forEach((l) => {
+            void writeVehicleLogDoc(l).catch((err) => {
+              console.warn('Reconcile local vehicle log to cloud warning:', err);
+            });
+          });
+          nextLogs = [...items, ...localOnly];
+        }
+        try {
+          localStorage.setItem('mhc8_logs_reconciled_v1', '1');
+        } catch {
+          // ignore storage quota errors
+        }
+      }
+      appState.vehicleLogs = nextLogs;
       window.CloudDB.saveAll();
       refreshAllOpenViewsFromCloud();
     },

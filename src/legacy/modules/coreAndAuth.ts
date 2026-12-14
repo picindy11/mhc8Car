@@ -15,11 +15,13 @@ import {
   UserAccount,
 } from '../data/constants';
 import {
+  CloudSyncStatus,
   deleteBookingDoc,
   deleteOfficialDoc,
   deleteStaffAccountDoc,
   deleteStaffMemberDoc,
   deleteVehicleLogDoc,
+  getCloudSyncUid,
   signInCloudGoogle,
   signOutCloudGoogle,
   writeAnnouncementDoc,
@@ -74,7 +76,9 @@ export const dashboardHooks: {
 
 export const cloudSyncState = {
   connected: false,
+  connecting: false,
   email: '',
+  isAnonymous: false,
 };
 
 export const zoomState = {
@@ -372,8 +376,21 @@ export function playNotificationChime(): void {
   }
 }
 
+let lastOfflineSyncWarnAt = 0;
+
 function fireCloudSync(task: Promise<void>, label: string): void {
-  if (!cloudSyncState.connected) return;
+  if (!getCloudSyncUid()) {
+    void task.catch(() => {});
+    const now = Date.now();
+    if (now - lastOfflineSyncWarnAt > 6000) {
+      lastOfflineSyncWarnAt = now;
+      showToast(
+        `บันทึก "${label}" ในเครื่องนี้แล้ว แต่ยังไม่ได้เชื่อมต่อคลาวด์ — เครื่องอื่นจะยังไม่เห็น จนกว่าจะกดปุ่มเชื่อมต่อออนไลน์ด้านบนค่ะ`,
+        'warning'
+      );
+    }
+    return;
+  }
   void task.catch((err) => {
     console.error(`Cloud sync error (${label}):`, err);
     showToast(`ซิงก์ข้อมูล (${label}) ไม่สำเร็จ กรุณาตรวจสอบสิทธิ์หรืออินเทอร์เน็ต`, 'warning');
@@ -479,7 +496,7 @@ export const CloudDB = {
   },
   async saveAnnouncement(a?: any) {
     const ok = this.saveAll();
-    if (cloudSyncState.connected && a) {
+    if (getCloudSyncUid() && a) {
       try {
         await writeAnnouncementDoc(a);
       } catch (err) {
@@ -491,7 +508,7 @@ export const CloudDB = {
   },
   async saveTelegram(t?: any) {
     const ok = this.saveAll();
-    if (cloudSyncState.connected && t) {
+    if (getCloudSyncUid() && t) {
       try {
         await writeTelegramDoc(t);
       } catch (err) {
@@ -504,21 +521,41 @@ export const CloudDB = {
 };
 window.CloudDB = CloudDB;
 
-export function updateCloudSyncUI(connected: boolean, email = ''): void {
-  cloudSyncState.connected = connected;
+export function updateCloudSyncUI(
+  statusOrConnected: boolean | CloudSyncStatus,
+  email = '',
+  isAnonymous = false
+): void {
+  const status: CloudSyncStatus =
+    typeof statusOrConnected === 'boolean'
+      ? statusOrConnected
+        ? 'connected'
+        : 'disconnected'
+      : statusOrConnected;
+
+  cloudSyncState.connected = status === 'connected';
+  cloudSyncState.connecting = status === 'connecting';
   cloudSyncState.email = email || '';
+  cloudSyncState.isAnonymous = Boolean(isAnonymous);
+
   const badge = $id('dbStatusBadge');
   const promptBanner = $id('cloudAuthPromptBanner');
 
   if (badge) {
-    if (connected) {
+    if (status === 'connected') {
       badge.className =
         'px-2.5 py-0.5 text-[11px] font-medium bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-full flex items-center gap-1.5 shrink-0 transition cursor-pointer';
       badge.innerHTML =
         '<span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span> ออนไลน์เรียลไทม์ (ซิงก์ทุกเครื่องแล้ว)';
       badge.title = email
-        ? `เชื่อมต่อคลาวด์เรียลไทม์ด้วย ${email} (คลิกเพื่อสลับบัญชีหรือดูสถานะ)`
+        ? `เชื่อมต่อคลาวด์เรียลไทม์แล้ว (${email})`
         : 'เชื่อมต่อคลาวด์เรียลไทม์สำเร็จ';
+    } else if (status === 'connecting') {
+      badge.className =
+        'px-2.5 py-0.5 text-[11px] font-medium bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-200 rounded-full flex items-center gap-1.5 shrink-0 transition cursor-pointer';
+      badge.innerHTML =
+        '<span class="w-2 h-2 rounded-full bg-sky-500 animate-pulse"></span> กำลังซิงก์ข้อมูลออนไลน์...';
+      badge.title = 'กำลังเชื่อมต่อไปยังฐานข้อมูลกลางเรียลไทม์';
     } else {
       badge.className =
         'px-2.5 py-0.5 text-[11px] font-medium bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 rounded-full flex items-center gap-1.5 shrink-0 transition cursor-pointer';
@@ -528,7 +565,7 @@ export function updateCloudSyncUI(connected: boolean, email = ''): void {
     }
   }
   if (promptBanner) {
-    promptBanner.classList.toggle('hidden', connected);
+    promptBanner.classList.toggle('hidden', status !== 'disconnected');
   }
 }
 
@@ -558,6 +595,10 @@ export async function triggerCloudGoogleSignOut(): Promise<void> {
 }
 
 export function handleCloudSyncBadgeClick(): void {
+  if (cloudSyncState.connecting) {
+    showToast('กำลังเชื่อมต่อระบบออนไลน์เรียลไทม์ กรุณารอสักครู่ค่ะ', 'info');
+    return;
+  }
   if (!cloudSyncState.connected) {
     void triggerCloudGoogleSignIn();
     return;

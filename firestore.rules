@@ -106,10 +106,10 @@ service cloud.firestore {
     }
 
     match /bookings/{bookingId} {
-      allow get: if isVerifiedUser() && isValidId(bookingId) && isOrgData(existing());
-      allow list: if isVerifiedUser() && isOrgData(existing());
-      allow create: if isVerifiedUser() && isValidId(bookingId) && isValidBooking(incoming()) && incoming().id == bookingId;
-      allow update: if isVerifiedUser() && isValidId(bookingId) && isValidBooking(incoming()) &&
+      allow get: if isSignedIn() && isValidId(bookingId) && (resource == null || isOrgData(existing()));
+      allow list: if isSignedIn() && isOrgData(existing());
+      allow create: if isSignedIn() && isValidId(bookingId) && isValidBooking(incoming()) && incoming().id == bookingId;
+      allow update: if isSignedIn() && isValidId(bookingId) && isValidBooking(incoming()) &&
         incoming().id == existing().id && incoming().orgCode == existing().orgCode && incoming().createdAt == existing().createdAt && (
           isAdmin() ||
           incoming().diff(existing()).affectedKeys().hasOnly([
@@ -119,7 +119,7 @@ service cloud.firestore {
             'approvedAt', 'isConflictConfirmed', 'conflictNote', 'updatedByUid', 'updatedAt'
           ])
         );
-      allow delete: if isVerifiedUser() && isValidId(bookingId) && isOrgData(existing());
+      allow delete: if isSignedIn() && isValidId(bookingId) && isOrgData(existing());
     }
 
     // Vehicle Logs
@@ -161,10 +161,10 @@ service cloud.firestore {
     }
 
     match /vehicleLogs/{logId} {
-      allow get: if isVerifiedUser() && isValidId(logId) && isOrgData(existing());
-      allow list: if isVerifiedUser() && isOrgData(existing());
-      allow create: if isVerifiedUser() && isValidId(logId) && isValidVehicleLog(incoming()) && incoming().id == logId;
-      allow update: if isVerifiedUser() && isValidId(logId) && isValidVehicleLog(incoming()) &&
+      allow get: if isSignedIn() && isValidId(logId) && (resource == null || isOrgData(existing()));
+      allow list: if isSignedIn() && isOrgData(existing());
+      allow create: if isSignedIn() && isValidId(logId) && isValidVehicleLog(incoming()) && incoming().id == logId;
+      allow update: if isSignedIn() && isValidId(logId) && isValidVehicleLog(incoming()) &&
         incoming().id == existing().id && incoming().orgCode == existing().orgCode && incoming().createdAt == existing().createdAt && (
           isAdmin() ||
           incoming().diff(existing()).affectedKeys().hasOnly([
@@ -174,7 +174,7 @@ service cloud.firestore {
             'fuelLiters', 'fuelCost', 'updatedByUid', 'updatedAt'
           ])
         );
-      allow delete: if isVerifiedUser() && isValidId(logId) && isOrgData(existing());
+      allow delete: if isSignedIn() && isValidId(logId) && isOrgData(existing());
     }
 
     // Logbook Settings
@@ -202,10 +202,10 @@ service cloud.firestore {
     }
 
     match /logbookSettings/{settingId} {
-      allow get: if isVerifiedUser() && isValidId(settingId) && isOrgData(existing());
-      allow list: if isVerifiedUser() && isOrgData(existing());
-      allow create: if isVerifiedUser() && isValidId(settingId) && isValidLogbookSetting(incoming()) && incoming().id == settingId;
-      allow update: if isVerifiedUser() && isValidId(settingId) && isValidLogbookSetting(incoming()) &&
+      allow get: if isSignedIn() && isValidId(settingId) && (resource == null || isOrgData(existing()));
+      allow list: if isSignedIn() && isOrgData(existing());
+      allow create: if isSignedIn() && isValidId(settingId) && isValidLogbookSetting(incoming()) && incoming().id == settingId;
+      allow update: if isSignedIn() && isValidId(settingId) && isValidLogbookSetting(incoming()) &&
         incoming().id == existing().id && incoming().orgCode == existing().orgCode && (
           isAdmin() ||
           incoming().diff(existing()).affectedKeys().hasOnly([
@@ -235,10 +235,10 @@ service cloud.firestore {
     }
 
     match /form4Records/{recordId} {
-      allow get: if isVerifiedUser() && isValidId(recordId) && isOrgData(existing());
-      allow list: if isVerifiedUser() && isOrgData(existing());
-      allow create: if isVerifiedUser() && isValidId(recordId) && isValidForm4Record(incoming()) && incoming().id == recordId;
-      allow update: if isVerifiedUser() && isValidId(recordId) && isValidForm4Record(incoming()) &&
+      allow get: if isSignedIn() && isValidId(recordId) && (resource == null || isOrgData(existing()));
+      allow list: if isSignedIn() && isOrgData(existing());
+      allow create: if isSignedIn() && isValidId(recordId) && isValidForm4Record(incoming()) && incoming().id == recordId;
+      allow update: if isSignedIn() && isValidId(recordId) && isValidForm4Record(incoming()) &&
         incoming().id == existing().id && incoming().orgCode == existing().orgCode && (
           isAdmin() ||
           incoming().diff(existing()).affectedKeys().hasOnly([
@@ -267,10 +267,10 @@ service cloud.firestore {
     }
 
     match /annualSummaries/{summaryId} {
-      allow get: if isVerifiedUser() && isValidId(summaryId) && isOrgData(existing());
-      allow list: if isVerifiedUser() && isOrgData(existing());
-      allow create: if isVerifiedUser() && isValidId(summaryId) && isValidAnnualSummary(incoming()) && incoming().id == summaryId;
-      allow update: if isVerifiedUser() && isValidId(summaryId) && isValidAnnualSummary(incoming()) &&
+      allow get: if isSignedIn() && isValidId(summaryId) && (resource == null || isOrgData(existing()));
+      allow list: if isSignedIn() && isOrgData(existing());
+      allow create: if isSignedIn() && isValidId(summaryId) && isValidAnnualSummary(incoming()) && incoming().id == summaryId;
+      allow update: if isSignedIn() && isValidId(summaryId) && isValidAnnualSummary(incoming()) &&
         incoming().id == existing().id && incoming().orgCode == existing().orgCode && (
           isAdmin() ||
           incoming().diff(existing()).affectedKeys().hasOnly([
@@ -296,17 +296,17 @@ service cloud.firestore {
     }
 
     match /staffDirectory/{staffId} {
-      allow get: if isVerifiedUser() && isValidId(staffId) && isOrgData(existing());
-      allow list: if isVerifiedUser() && isOrgData(existing());
-      allow create: if isVerifiedUser() && isValidId(staffId) && isValidStaffMember(incoming()) && incoming().id == staffId;
-      allow update: if isVerifiedUser() && isValidId(staffId) && isValidStaffMember(incoming()) &&
+      allow get: if isSignedIn() && isValidId(staffId) && (resource == null || isOrgData(existing()));
+      allow list: if isSignedIn() && isOrgData(existing());
+      allow create: if isSignedIn() && isValidId(staffId) && isValidStaffMember(incoming()) && incoming().id == staffId;
+      allow update: if isSignedIn() && isValidId(staffId) && isValidStaffMember(incoming()) &&
         incoming().id == existing().id && incoming().orgCode == existing().orgCode && (
           isAdmin() ||
           incoming().diff(existing()).affectedKeys().hasOnly([
             'name', 'position', 'group', 'role', 'updatedByUid', 'updatedAt'
           ])
         );
-      allow delete: if isVerifiedUser() && isValidId(staffId) && isOrgData(existing());
+      allow delete: if isSignedIn() && isValidId(staffId) && isOrgData(existing());
     }
 
     // Staff Accounts (internal departmental login switcher)
@@ -332,10 +332,10 @@ service cloud.firestore {
     }
 
     match /staffAccounts/{accountId} {
-      allow get: if isVerifiedUser() && isValidId(accountId) && isOrgData(existing());
-      allow list: if isVerifiedUser() && isOrgData(existing());
-      allow create: if isVerifiedUser() && isValidId(accountId) && isValidStaffAccount(incoming()) && incoming().id == accountId;
-      allow update: if isVerifiedUser() && isValidId(accountId) && isValidStaffAccount(incoming()) &&
+      allow get: if isSignedIn() && isValidId(accountId) && (resource == null || isOrgData(existing()));
+      allow list: if isSignedIn() && isOrgData(existing());
+      allow create: if isSignedIn() && isValidId(accountId) && isValidStaffAccount(incoming()) && incoming().id == accountId;
+      allow update: if isSignedIn() && isValidId(accountId) && isValidStaffAccount(incoming()) &&
         incoming().id == existing().id && incoming().orgCode == existing().orgCode && (
           isAdmin() ||
           (existing().isSystemRoot == false && incoming().diff(existing()).affectedKeys().hasOnly([
@@ -345,7 +345,7 @@ service cloud.firestore {
             'password', 'updatedByUid', 'updatedAt'
           ]))
         );
-      allow delete: if isVerifiedUser() && isValidId(accountId) && isOrgData(existing()) && existing().isSystemRoot == false;
+      allow delete: if isSignedIn() && isValidId(accountId) && isOrgData(existing()) && existing().isSystemRoot == false;
     }
 
     // Authorized Officials (Form 3 Approvers & Dispatchers)
@@ -369,17 +369,17 @@ service cloud.firestore {
     }
 
     match /authorizedOfficials/{officialId} {
-      allow get: if isVerifiedUser() && isValidId(officialId) && isOrgData(existing());
-      allow list: if isVerifiedUser() && isOrgData(existing());
-      allow create: if isVerifiedUser() && isValidId(officialId) && isValidAuthorizedOfficial(incoming()) && incoming().id == officialId;
-      allow update: if isVerifiedUser() && isValidId(officialId) && isValidAuthorizedOfficial(incoming()) &&
+      allow get: if isSignedIn() && isValidId(officialId) && (resource == null || isOrgData(existing()));
+      allow list: if isSignedIn() && isOrgData(existing());
+      allow create: if isSignedIn() && isValidId(officialId) && isValidAuthorizedOfficial(incoming()) && incoming().id == officialId;
+      allow update: if isSignedIn() && isValidId(officialId) && isValidAuthorizedOfficial(incoming()) &&
         incoming().id == existing().id && incoming().orgCode == existing().orgCode && (
           isAdmin() ||
           incoming().diff(existing()).affectedKeys().hasOnly([
             'name', 'position', 'canActForDirector', 'updatedByUid', 'updatedAt'
           ])
         );
-      allow delete: if isVerifiedUser() && isValidId(officialId) && isOrgData(existing()) && existing().isDefault == false;
+      allow delete: if isSignedIn() && isValidId(officialId) && isOrgData(existing()) && existing().isDefault == false;
     }
 
     // App Config (announcement, telegram, seedMeta)
@@ -410,10 +410,10 @@ service cloud.firestore {
     }
 
     match /appConfig/{configId} {
-      allow get: if isVerifiedUser() && isValidId(configId) && isOrgData(existing());
-      allow list: if isVerifiedUser() && isOrgData(existing());
-      allow create: if isVerifiedUser() && isValidId(configId) && isValidAppConfig(incoming()) && incoming().id == configId;
-      allow update: if isVerifiedUser() && isValidId(configId) && isValidAppConfig(incoming()) &&
+      allow get: if isSignedIn() && isValidId(configId) && (resource == null || isOrgData(existing()));
+      allow list: if isSignedIn() && isOrgData(existing());
+      allow create: if isSignedIn() && isValidId(configId) && isValidAppConfig(incoming()) && incoming().id == configId;
+      allow update: if isSignedIn() && isValidId(configId) && isValidAppConfig(incoming()) &&
         incoming().id == existing().id && incoming().orgCode == existing().orgCode && (
           isAdmin() ||
           incoming().diff(existing()).affectedKeys().hasOnly([
