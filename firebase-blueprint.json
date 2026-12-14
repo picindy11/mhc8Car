@@ -1,0 +1,310 @@
+{
+  "entities": {
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized Firebase administrator account.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "maxLength": 200 },
+        "role": { "type": "string", "enum": ["admin"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "role", "createdAt"]
+    },
+    "Booking": {
+      "title": "Booking",
+      "description": "Official vehicle reservation and approval record.",
+      "type": "object",
+      "properties": {
+        "orgCode": { "type": "string", "enum": ["mhc8"] },
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "requester": { "type": "string", "maxLength": 200 },
+        "position": { "type": "string", "maxLength": 200 },
+        "location": { "type": "string", "maxLength": 500 },
+        "purpose": { "type": "string", "maxLength": 1000 },
+        "passengers": { "type": "number" },
+        "startDate": { "type": "string", "maxLength": 32 },
+        "startTime": { "type": "string", "maxLength": 16 },
+        "endDate": { "type": "string", "maxLength": 32 },
+        "endTime": { "type": "string", "maxLength": 16 },
+        "phone": { "type": "string", "maxLength": 64 },
+        "vehicle": { "type": "string", "maxLength": 200 },
+        "driver": { "type": "string", "maxLength": 200 },
+        "status": { "type": "string", "enum": ["pending", "approved", "completed", "rejected"] },
+        "distance": { "type": "number" },
+        "fuelCost": { "type": "number" },
+        "hotel": { "type": "string", "maxLength": 500 },
+        "approvedBy": { "type": "string", "maxLength": 200 },
+        "actingDirector": { "type": "boolean" },
+        "approvedAt": { "type": "string", "maxLength": 64 },
+        "isConflictConfirmed": { "type": "boolean" },
+        "conflictNote": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "orgCode",
+        "id",
+        "requester",
+        "location",
+        "purpose",
+        "passengers",
+        "startDate",
+        "startTime",
+        "endDate",
+        "endTime",
+        "vehicle",
+        "driver",
+        "status",
+        "distance",
+        "fuelCost",
+        "createdAt",
+        "updatedByUid",
+        "updatedAt"
+      ]
+    },
+    "VehicleLog": {
+      "title": "VehicleLog",
+      "description": "Vehicle mileage and fuel log entry synced to Form 4 and BK 06.",
+      "type": "object",
+      "properties": {
+        "orgCode": { "type": "string", "enum": ["mhc8"] },
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "bookingId": { "type": "string", "maxLength": 128 },
+        "vehicle": { "type": "string", "maxLength": 200 },
+        "driver": { "type": "string", "maxLength": 200 },
+        "requester": { "type": "string", "maxLength": 200 },
+        "destination": { "type": "string", "maxLength": 500 },
+        "purpose": { "type": "string", "maxLength": 1000 },
+        "departDate": { "type": "string", "maxLength": 32 },
+        "departTime": { "type": "string", "maxLength": 16 },
+        "returnDate": { "type": "string", "maxLength": 32 },
+        "returnTime": { "type": "string", "maxLength": 16 },
+        "startMile": { "type": "number" },
+        "endMile": { "type": "number" },
+        "distance": { "type": "number" },
+        "budgetCategory": { "type": "string", "maxLength": 100 },
+        "fuelType": { "type": "string", "maxLength": 100 },
+        "bills": { "type": "array" },
+        "fuelLiters": { "type": "number" },
+        "fuelCost": { "type": "number" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "orgCode",
+        "id",
+        "vehicle",
+        "driver",
+        "destination",
+        "departDate",
+        "departTime",
+        "returnDate",
+        "returnTime",
+        "startMile",
+        "endMile",
+        "distance",
+        "bills",
+        "fuelLiters",
+        "fuelCost",
+        "createdAt",
+        "updatedByUid",
+        "updatedAt"
+      ]
+    },
+    "LogbookSetting": {
+      "title": "LogbookSetting",
+      "description": "Monthly header and signatory settings for fuel logbook and BK 06.",
+      "type": "object",
+      "properties": {
+        "orgCode": { "type": "string", "enum": ["mhc8"] },
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "docNo": { "type": "string", "maxLength": 200 },
+        "docDate": { "type": "string", "maxLength": 100 },
+        "projectName": { "type": "string", "maxLength": 500 },
+        "budgetLimit": { "type": "string", "maxLength": 100 },
+        "carriedForward": { "type": "number" },
+        "recorderName": { "type": "string", "maxLength": 200 },
+        "recorderPos": { "type": "string", "maxLength": 200 },
+        "reviewerName": { "type": "string", "maxLength": 200 },
+        "reviewerPos": { "type": "string", "maxLength": 200 },
+        "printDate": { "type": "string", "maxLength": 100 },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgCode", "id", "carriedForward", "updatedByUid", "updatedAt"]
+    },
+    "Form4Record": {
+      "title": "Form4Record",
+      "description": "Form 4 vehicle usage table rows per vehicle and month.",
+      "type": "object",
+      "properties": {
+        "orgCode": { "type": "string", "enum": ["mhc8"] },
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "vehicleHeader": { "type": "string", "maxLength": 300 },
+        "recorderName": { "type": "string", "maxLength": 200 },
+        "recorderPos": { "type": "string", "maxLength": 200 },
+        "rows": { "type": "array" },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgCode", "id", "vehicleHeader", "rows", "updatedByUid", "updatedAt"]
+    },
+    "AnnualSummary": {
+      "title": "AnnualSummary",
+      "description": "Fiscal year executive narrative and signatory metadata.",
+      "type": "object",
+      "properties": {
+        "orgCode": { "type": "string", "enum": ["mhc8"] },
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fiscalYear": { "type": "string", "maxLength": 16 },
+        "remarks": { "type": "string", "maxLength": 4000 },
+        "preparerName": { "type": "string", "maxLength": 200 },
+        "reviewerName": { "type": "string", "maxLength": 200 },
+        "directorName": { "type": "string", "maxLength": 200 },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgCode", "id", "fiscalYear", "updatedByUid", "updatedAt"]
+    },
+    "StaffMember": {
+      "title": "StaffMember",
+      "description": "Staff directory entry for requester selection and position auto-fill.",
+      "type": "object",
+      "properties": {
+        "orgCode": { "type": "string", "enum": ["mhc8"] },
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 200 },
+        "position": { "type": "string", "maxLength": 200 },
+        "group": { "type": "string", "maxLength": 200 },
+        "role": { "type": "string", "maxLength": 50 },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgCode", "id", "name", "position", "group", "role", "updatedByUid", "updatedAt"]
+    },
+    "StaffAccount": {
+      "title": "StaffAccount",
+      "description": "Departmental operator login credential for role-based workflow.",
+      "type": "object",
+      "properties": {
+        "orgCode": { "type": "string", "enum": ["mhc8"] },
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "maxLength": 64 },
+        "password": { "type": "string", "maxLength": 128 },
+        "displayName": { "type": "string", "maxLength": 200 },
+        "position": { "type": "string", "maxLength": 200 },
+        "role": { "type": "string", "enum": ["super_admin", "vehicle_admin", "user"] },
+        "isSystemRoot": { "type": "boolean" },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "orgCode",
+        "id",
+        "username",
+        "password",
+        "displayName",
+        "position",
+        "role",
+        "isSystemRoot",
+        "updatedByUid",
+        "updatedAt"
+      ]
+    },
+    "AuthorizedOfficial": {
+      "title": "AuthorizedOfficial",
+      "description": "Authorized approver and vehicle dispatcher official selectable on Form 3 and Dispatch Modal.",
+      "type": "object",
+      "properties": {
+        "orgCode": { "type": "string", "enum": ["mhc8"] },
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 200 },
+        "position": { "type": "string", "maxLength": 200 },
+        "canActForDirector": { "type": "boolean" },
+        "isDefault": { "type": "boolean" },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "orgCode",
+        "id",
+        "name",
+        "position",
+        "canActForDirector",
+        "isDefault",
+        "updatedByUid",
+        "updatedAt"
+      ]
+    },
+    "AppConfigDoc": {
+      "title": "AppConfigDoc",
+      "description": "Shared system settings (announcement, telegram settings, seed flag).",
+      "type": "object",
+      "properties": {
+        "orgCode": { "type": "string", "enum": ["mhc8"] },
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 500 },
+        "body": { "type": "string", "maxLength": 5000 },
+        "image": { "type": "string", "maxLength": 950000 },
+        "active": { "type": "boolean" },
+        "updatedBy": { "type": "string", "maxLength": 200 },
+        "updatedAtStr": { "type": "string", "maxLength": 100 },
+        "updatedTimestamp": { "type": "number" },
+        "botToken": { "type": "string", "maxLength": 300 },
+        "chatIds": { "type": "string", "maxLength": 500 },
+        "enabled": { "type": "boolean" },
+        "notifyOnRequest": { "type": "boolean" },
+        "notifyOnApprove": { "type": "boolean" },
+        "seeded": { "type": "boolean" },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgCode", "id", "updatedByUid", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{userId}": {
+      "schema": { "$ref": "AdminUser" },
+      "description": "Admin role lookup collection."
+    },
+    "/bookings/{bookingId}": {
+      "schema": { "$ref": "Booking" },
+      "description": "Shared real-time vehicle booking queue."
+    },
+    "/vehicleLogs/{logId}": {
+      "schema": { "$ref": "VehicleLog" },
+      "description": "Shared mileage and fuel logbook entries."
+    },
+    "/logbookSettings/{settingId}": {
+      "schema": { "$ref": "LogbookSetting" },
+      "description": "Header settings per vehicle/month/budget."
+    },
+    "/form4Records/{recordId}": {
+      "schema": { "$ref": "Form4Record" },
+      "description": "Form 4 vehicle record sheets."
+    },
+    "/annualSummaries/{summaryId}": {
+      "schema": { "$ref": "AnnualSummary" },
+      "description": "Fiscal year summary reports."
+    },
+    "/staffDirectory/{staffId}": {
+      "schema": { "$ref": "StaffMember" },
+      "description": "Staff directory entries."
+    },
+    "/staffAccounts/{accountId}": {
+      "schema": { "$ref": "StaffAccount" },
+      "description": "Departmental operator role accounts."
+    },
+    "/authorizedOfficials/{officialId}": {
+      "schema": { "$ref": "AuthorizedOfficial" },
+      "description": "Form 3 approvers and vehicle dispatchers."
+    },
+    "/appConfig/{configId}": {
+      "schema": { "$ref": "AppConfigDoc" },
+      "description": "Announcement board, Telegram config, and seed state."
+    }
+  }
+}

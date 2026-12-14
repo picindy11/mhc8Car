@@ -1,0 +1,428 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core Helpers
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'picindy11@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isOrgData(data) {
+      return data.orgCode is string && data.orgCode == 'mhc8';
+    }
+
+    function isOptString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    // Connection check document (startup validation only)
+    match /test/connection {
+      allow get: if isSignedIn();
+    }
+
+    // Admin registry
+    function isValidAdminUser(data) {
+      return data.keys().hasAll(['email', 'role', 'createdAt']) &&
+        data.keys().hasOnly(['email', 'role', 'createdAt']) &&
+        data.email is string && data.email.size() <= 200 &&
+        data.role == 'admin' &&
+        data.createdAt is timestamp;
+    }
+
+    match /admins/{userId} {
+      allow get: if isVerifiedUser() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin() && existing().role == 'admin';
+      allow create, update: if isAdmin() && isValidId(userId) && isValidAdminUser(incoming()) && incoming().createdAt == request.time;
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    // Bookings
+    function isValidBooking(data) {
+      return data.keys().hasAll([
+          'orgCode', 'id', 'requester', 'location', 'purpose', 'passengers',
+          'startDate', 'startTime', 'endDate', 'endTime', 'vehicle', 'driver',
+          'status', 'distance', 'fuelCost', 'createdAt', 'updatedByUid', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'orgCode', 'id', 'requester', 'position', 'location', 'purpose', 'passengers',
+          'startDate', 'startTime', 'endDate', 'endTime', 'phone', 'vehicle', 'driver',
+          'status', 'distance', 'fuelCost', 'hotel', 'approvedBy', 'actingDirector',
+          'approvedAt', 'isConflictConfirmed', 'conflictNote', 'createdAt',
+          'updatedByUid', 'updatedAt'
+        ]) &&
+        isOrgData(data) &&
+        isValidId(data.id) &&
+        data.requester is string && data.requester.size() >= 1 && data.requester.size() <= 200 &&
+        isOptString(data, 'position', 200) &&
+        data.location is string && data.location.size() >= 1 && data.location.size() <= 500 &&
+        data.purpose is string && data.purpose.size() >= 1 && data.purpose.size() <= 1000 &&
+        data.passengers is number && data.passengers >= 1 && data.passengers <= 200 &&
+        data.startDate is string && data.startDate.size() <= 32 &&
+        data.startTime is string && data.startTime.size() <= 16 &&
+        data.endDate is string && data.endDate.size() <= 32 &&
+        data.endTime is string && data.endTime.size() <= 16 &&
+        isOptString(data, 'phone', 64) &&
+        data.vehicle is string && data.vehicle.size() <= 200 &&
+        data.driver is string && data.driver.size() <= 200 &&
+        data.status in ['pending', 'approved', 'completed', 'rejected'] &&
+        data.distance is number && data.distance >= 0 && data.distance <= 500000 &&
+        data.fuelCost is number && data.fuelCost >= 0 && data.fuelCost <= 5000000 &&
+        isOptString(data, 'hotel', 500) &&
+        isOptString(data, 'approvedBy', 200) &&
+        (!('actingDirector' in data) || data.actingDirector is bool) &&
+        isOptString(data, 'approvedAt', 64) &&
+        (!('isConflictConfirmed' in data) || data.isConflictConfirmed is bool) &&
+        isOptString(data, 'conflictNote', 1000) &&
+        data.createdAt is string && data.createdAt.size() <= 64 &&
+        data.updatedByUid == request.auth.uid &&
+        data.updatedAt == request.time;
+    }
+
+    match /bookings/{bookingId} {
+      allow get: if isVerifiedUser() && isValidId(bookingId) && isOrgData(existing());
+      allow list: if isVerifiedUser() && isOrgData(existing());
+      allow create: if isVerifiedUser() && isValidId(bookingId) && isValidBooking(incoming()) && incoming().id == bookingId;
+      allow update: if isVerifiedUser() && isValidId(bookingId) && isValidBooking(incoming()) &&
+        incoming().id == existing().id && incoming().orgCode == existing().orgCode && incoming().createdAt == existing().createdAt && (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'requester', 'position', 'location', 'purpose', 'passengers',
+            'startDate', 'startTime', 'endDate', 'endTime', 'phone', 'vehicle', 'driver',
+            'status', 'distance', 'fuelCost', 'hotel', 'approvedBy', 'actingDirector',
+            'approvedAt', 'isConflictConfirmed', 'conflictNote', 'updatedByUid', 'updatedAt'
+          ])
+        );
+      allow delete: if isVerifiedUser() && isValidId(bookingId) && isOrgData(existing());
+    }
+
+    // Vehicle Logs
+    function isValidVehicleLog(data) {
+      return data.keys().hasAll([
+          'orgCode', 'id', 'vehicle', 'driver', 'destination', 'departDate', 'departTime',
+          'returnDate', 'returnTime', 'startMile', 'endMile', 'distance', 'bills',
+          'fuelLiters', 'fuelCost', 'createdAt', 'updatedByUid', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'orgCode', 'id', 'bookingId', 'vehicle', 'driver', 'requester', 'destination',
+          'purpose', 'departDate', 'departTime', 'returnDate', 'returnTime',
+          'startMile', 'endMile', 'distance', 'budgetCategory', 'fuelType', 'bills',
+          'fuelLiters', 'fuelCost', 'createdAt', 'updatedByUid', 'updatedAt'
+        ]) &&
+        isOrgData(data) &&
+        isValidId(data.id) &&
+        isOptString(data, 'bookingId', 128) &&
+        data.vehicle is string && data.vehicle.size() <= 200 &&
+        data.driver is string && data.driver.size() <= 200 &&
+        isOptString(data, 'requester', 200) &&
+        data.destination is string && data.destination.size() <= 500 &&
+        isOptString(data, 'purpose', 1000) &&
+        data.departDate is string && data.departDate.size() <= 32 &&
+        data.departTime is string && data.departTime.size() <= 16 &&
+        data.returnDate is string && data.returnDate.size() <= 32 &&
+        data.returnTime is string && data.returnTime.size() <= 16 &&
+        data.startMile is number && data.startMile >= 0 &&
+        data.endMile is number && data.endMile >= 0 &&
+        data.distance is number && data.distance >= 0 &&
+        isOptString(data, 'budgetCategory', 100) &&
+        isOptString(data, 'fuelType', 100) &&
+        data.bills is list && data.bills.size() <= 30 && (data.bills.size() == 0 || data.bills[0] is map) &&
+        data.fuelLiters is number && data.fuelLiters >= 0 &&
+        data.fuelCost is number && data.fuelCost >= 0 &&
+        data.createdAt is string && data.createdAt.size() <= 64 &&
+        data.updatedByUid == request.auth.uid &&
+        data.updatedAt == request.time;
+    }
+
+    match /vehicleLogs/{logId} {
+      allow get: if isVerifiedUser() && isValidId(logId) && isOrgData(existing());
+      allow list: if isVerifiedUser() && isOrgData(existing());
+      allow create: if isVerifiedUser() && isValidId(logId) && isValidVehicleLog(incoming()) && incoming().id == logId;
+      allow update: if isVerifiedUser() && isValidId(logId) && isValidVehicleLog(incoming()) &&
+        incoming().id == existing().id && incoming().orgCode == existing().orgCode && incoming().createdAt == existing().createdAt && (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'bookingId', 'vehicle', 'driver', 'requester', 'destination', 'purpose',
+            'departDate', 'departTime', 'returnDate', 'returnTime', 'startMile',
+            'endMile', 'distance', 'budgetCategory', 'fuelType', 'bills',
+            'fuelLiters', 'fuelCost', 'updatedByUid', 'updatedAt'
+          ])
+        );
+      allow delete: if isVerifiedUser() && isValidId(logId) && isOrgData(existing());
+    }
+
+    // Logbook Settings
+    function isValidLogbookSetting(data) {
+      return data.keys().hasAll(['orgCode', 'id', 'carriedForward', 'updatedByUid', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'orgCode', 'id', 'docNo', 'docDate', 'projectName', 'budgetLimit',
+          'carriedForward', 'recorderName', 'recorderPos', 'reviewerName',
+          'reviewerPos', 'printDate', 'updatedByUid', 'updatedAt'
+        ]) &&
+        isOrgData(data) &&
+        isValidId(data.id) &&
+        isOptString(data, 'docNo', 200) &&
+        isOptString(data, 'docDate', 100) &&
+        isOptString(data, 'projectName', 500) &&
+        isOptString(data, 'budgetLimit', 100) &&
+        data.carriedForward is number && data.carriedForward >= 0 &&
+        isOptString(data, 'recorderName', 200) &&
+        isOptString(data, 'recorderPos', 200) &&
+        isOptString(data, 'reviewerName', 200) &&
+        isOptString(data, 'reviewerPos', 200) &&
+        isOptString(data, 'printDate', 100) &&
+        data.updatedByUid == request.auth.uid &&
+        data.updatedAt == request.time;
+    }
+
+    match /logbookSettings/{settingId} {
+      allow get: if isVerifiedUser() && isValidId(settingId) && isOrgData(existing());
+      allow list: if isVerifiedUser() && isOrgData(existing());
+      allow create: if isVerifiedUser() && isValidId(settingId) && isValidLogbookSetting(incoming()) && incoming().id == settingId;
+      allow update: if isVerifiedUser() && isValidId(settingId) && isValidLogbookSetting(incoming()) &&
+        incoming().id == existing().id && incoming().orgCode == existing().orgCode && (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'docNo', 'docDate', 'projectName', 'budgetLimit', 'carriedForward',
+            'recorderName', 'recorderPos', 'reviewerName', 'reviewerPos',
+            'printDate', 'updatedByUid', 'updatedAt'
+          ])
+        );
+      allow delete: if isAdmin() && isValidId(settingId);
+    }
+
+    // Form 4 Records
+    function isValidForm4Record(data) {
+      return data.keys().hasAll(['orgCode', 'id', 'vehicleHeader', 'rows', 'updatedByUid', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'orgCode', 'id', 'vehicleHeader', 'recorderName', 'recorderPos',
+          'rows', 'updatedByUid', 'updatedAt'
+        ]) &&
+        isOrgData(data) &&
+        isValidId(data.id) &&
+        data.vehicleHeader is string && data.vehicleHeader.size() <= 300 &&
+        isOptString(data, 'recorderName', 200) &&
+        isOptString(data, 'recorderPos', 200) &&
+        data.rows is list && data.rows.size() <= 100 && (data.rows.size() == 0 || data.rows[0] is map) &&
+        data.updatedByUid == request.auth.uid &&
+        data.updatedAt == request.time;
+    }
+
+    match /form4Records/{recordId} {
+      allow get: if isVerifiedUser() && isValidId(recordId) && isOrgData(existing());
+      allow list: if isVerifiedUser() && isOrgData(existing());
+      allow create: if isVerifiedUser() && isValidId(recordId) && isValidForm4Record(incoming()) && incoming().id == recordId;
+      allow update: if isVerifiedUser() && isValidId(recordId) && isValidForm4Record(incoming()) &&
+        incoming().id == existing().id && incoming().orgCode == existing().orgCode && (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'vehicleHeader', 'recorderName', 'recorderPos', 'rows', 'updatedByUid', 'updatedAt'
+          ])
+        );
+      allow delete: if isAdmin() && isValidId(recordId);
+    }
+
+    // Annual Summaries
+    function isValidAnnualSummary(data) {
+      return data.keys().hasAll(['orgCode', 'id', 'fiscalYear', 'updatedByUid', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'orgCode', 'id', 'fiscalYear', 'remarks', 'preparerName',
+          'reviewerName', 'directorName', 'updatedByUid', 'updatedAt'
+        ]) &&
+        isOrgData(data) &&
+        isValidId(data.id) &&
+        data.fiscalYear is string && data.fiscalYear.size() <= 16 &&
+        isOptString(data, 'remarks', 4000) &&
+        isOptString(data, 'preparerName', 200) &&
+        isOptString(data, 'reviewerName', 200) &&
+        isOptString(data, 'directorName', 200) &&
+        data.updatedByUid == request.auth.uid &&
+        data.updatedAt == request.time;
+    }
+
+    match /annualSummaries/{summaryId} {
+      allow get: if isVerifiedUser() && isValidId(summaryId) && isOrgData(existing());
+      allow list: if isVerifiedUser() && isOrgData(existing());
+      allow create: if isVerifiedUser() && isValidId(summaryId) && isValidAnnualSummary(incoming()) && incoming().id == summaryId;
+      allow update: if isVerifiedUser() && isValidId(summaryId) && isValidAnnualSummary(incoming()) &&
+        incoming().id == existing().id && incoming().orgCode == existing().orgCode && (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'fiscalYear', 'remarks', 'preparerName', 'reviewerName',
+            'directorName', 'updatedByUid', 'updatedAt'
+          ])
+        );
+      allow delete: if isAdmin() && isValidId(summaryId);
+    }
+
+    // Staff Directory
+    function isValidStaffMember(data) {
+      return data.keys().hasAll(['orgCode', 'id', 'name', 'position', 'group', 'role', 'updatedByUid', 'updatedAt']) &&
+        data.keys().hasOnly(['orgCode', 'id', 'name', 'position', 'group', 'role', 'updatedByUid', 'updatedAt']) &&
+        isOrgData(data) &&
+        isValidId(data.id) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 200 &&
+        data.position is string && data.position.size() <= 200 &&
+        data.group is string && data.group.size() <= 200 &&
+        data.role is string && data.role.size() <= 50 &&
+        data.updatedByUid == request.auth.uid &&
+        data.updatedAt == request.time;
+    }
+
+    match /staffDirectory/{staffId} {
+      allow get: if isVerifiedUser() && isValidId(staffId) && isOrgData(existing());
+      allow list: if isVerifiedUser() && isOrgData(existing());
+      allow create: if isVerifiedUser() && isValidId(staffId) && isValidStaffMember(incoming()) && incoming().id == staffId;
+      allow update: if isVerifiedUser() && isValidId(staffId) && isValidStaffMember(incoming()) &&
+        incoming().id == existing().id && incoming().orgCode == existing().orgCode && (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'position', 'group', 'role', 'updatedByUid', 'updatedAt'
+          ])
+        );
+      allow delete: if isVerifiedUser() && isValidId(staffId) && isOrgData(existing());
+    }
+
+    // Staff Accounts (internal departmental login switcher)
+    function isValidStaffAccount(data) {
+      return data.keys().hasAll([
+          'orgCode', 'id', 'username', 'password', 'displayName',
+          'position', 'role', 'isSystemRoot', 'updatedByUid', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'orgCode', 'id', 'username', 'password', 'displayName',
+          'position', 'role', 'isSystemRoot', 'updatedByUid', 'updatedAt'
+        ]) &&
+        isOrgData(data) &&
+        isValidId(data.id) &&
+        data.username is string && data.username.size() >= 1 && data.username.size() <= 64 &&
+        data.password is string && data.password.size() >= 1 && data.password.size() <= 128 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 200 &&
+        data.position is string && data.position.size() <= 200 &&
+        data.role in ['super_admin', 'vehicle_admin', 'user'] &&
+        data.isSystemRoot is bool &&
+        data.updatedByUid == request.auth.uid &&
+        data.updatedAt == request.time;
+    }
+
+    match /staffAccounts/{accountId} {
+      allow get: if isVerifiedUser() && isValidId(accountId) && isOrgData(existing());
+      allow list: if isVerifiedUser() && isOrgData(existing());
+      allow create: if isVerifiedUser() && isValidId(accountId) && isValidStaffAccount(incoming()) && incoming().id == accountId;
+      allow update: if isVerifiedUser() && isValidId(accountId) && isValidStaffAccount(incoming()) &&
+        incoming().id == existing().id && incoming().orgCode == existing().orgCode && (
+          isAdmin() ||
+          (existing().isSystemRoot == false && incoming().diff(existing()).affectedKeys().hasOnly([
+            'username', 'password', 'displayName', 'position', 'role', 'updatedByUid', 'updatedAt'
+          ])) ||
+          (existing().isSystemRoot == true && incoming().diff(existing()).affectedKeys().hasOnly([
+            'password', 'updatedByUid', 'updatedAt'
+          ]))
+        );
+      allow delete: if isVerifiedUser() && isValidId(accountId) && isOrgData(existing()) && existing().isSystemRoot == false;
+    }
+
+    // Authorized Officials (Form 3 Approvers & Dispatchers)
+    function isValidAuthorizedOfficial(data) {
+      return data.keys().hasAll([
+          'orgCode', 'id', 'name', 'position', 'canActForDirector',
+          'isDefault', 'updatedByUid', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'orgCode', 'id', 'name', 'position', 'canActForDirector',
+          'isDefault', 'updatedByUid', 'updatedAt'
+        ]) &&
+        isOrgData(data) &&
+        isValidId(data.id) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 200 &&
+        data.position is string && data.position.size() >= 1 && data.position.size() <= 200 &&
+        data.canActForDirector is bool &&
+        data.isDefault is bool &&
+        data.updatedByUid == request.auth.uid &&
+        data.updatedAt == request.time;
+    }
+
+    match /authorizedOfficials/{officialId} {
+      allow get: if isVerifiedUser() && isValidId(officialId) && isOrgData(existing());
+      allow list: if isVerifiedUser() && isOrgData(existing());
+      allow create: if isVerifiedUser() && isValidId(officialId) && isValidAuthorizedOfficial(incoming()) && incoming().id == officialId;
+      allow update: if isVerifiedUser() && isValidId(officialId) && isValidAuthorizedOfficial(incoming()) &&
+        incoming().id == existing().id && incoming().orgCode == existing().orgCode && (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'position', 'canActForDirector', 'updatedByUid', 'updatedAt'
+          ])
+        );
+      allow delete: if isVerifiedUser() && isValidId(officialId) && isOrgData(existing()) && existing().isDefault == false;
+    }
+
+    // App Config (announcement, telegram, seedMeta)
+    function isValidAppConfig(data) {
+      return data.keys().hasAll(['orgCode', 'id', 'updatedByUid', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'orgCode', 'id', 'title', 'body', 'image', 'active', 'updatedBy',
+          'updatedAtStr', 'updatedTimestamp', 'botToken', 'chatIds', 'enabled',
+          'notifyOnRequest', 'notifyOnApprove', 'seeded', 'updatedByUid', 'updatedAt'
+        ]) &&
+        isOrgData(data) &&
+        isValidId(data.id) &&
+        isOptString(data, 'title', 500) &&
+        isOptString(data, 'body', 5000) &&
+        isOptString(data, 'image', 950000) &&
+        (!('active' in data) || data.active is bool) &&
+        isOptString(data, 'updatedBy', 200) &&
+        isOptString(data, 'updatedAtStr', 100) &&
+        (!('updatedTimestamp' in data) || data.updatedTimestamp is number) &&
+        isOptString(data, 'botToken', 300) &&
+        isOptString(data, 'chatIds', 500) &&
+        (!('enabled' in data) || data.enabled is bool) &&
+        (!('notifyOnRequest' in data) || data.notifyOnRequest is bool) &&
+        (!('notifyOnApprove' in data) || data.notifyOnApprove is bool) &&
+        (!('seeded' in data) || data.seeded is bool) &&
+        data.updatedByUid == request.auth.uid &&
+        data.updatedAt == request.time;
+    }
+
+    match /appConfig/{configId} {
+      allow get: if isVerifiedUser() && isValidId(configId) && isOrgData(existing());
+      allow list: if isVerifiedUser() && isOrgData(existing());
+      allow create: if isVerifiedUser() && isValidId(configId) && isValidAppConfig(incoming()) && incoming().id == configId;
+      allow update: if isVerifiedUser() && isValidId(configId) && isValidAppConfig(incoming()) &&
+        incoming().id == existing().id && incoming().orgCode == existing().orgCode && (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'body', 'image', 'active', 'updatedBy', 'updatedAtStr', 'updatedTimestamp',
+            'botToken', 'chatIds', 'enabled', 'notifyOnRequest', 'notifyOnApprove', 'seeded',
+            'updatedByUid', 'updatedAt'
+          ])
+        );
+      allow delete: if isAdmin() && isValidId(configId);
+    }
+  }
+}
