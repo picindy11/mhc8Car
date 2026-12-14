@@ -1,0 +1,360 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Sarabun", sans-serif;
+  --font-heading: "Prompt", sans-serif;
+  --color-moph-50: #ecfdf5;
+  --color-moph-100: #d1fae5;
+  --color-moph-200: #a7f3d0;
+  --color-moph-300: #6ee7b7;
+  --color-moph-400: #34d399;
+  --color-moph-500: #10b981;
+  --color-moph-600: #059669;
+  --color-moph-700: #047857;
+  --color-moph-800: #065f46;
+  --color-moph-900: #064e3b;
+  --color-accent-50: #fff7ed;
+  --color-accent-100: #ffedd5;
+  --color-accent-200: #fed7aa;
+  --color-accent-300: #fdba74;
+  --color-accent-400: #fb923c;
+  --color-accent-500: #f97316;
+  --color-accent-600: #ea580c;
+  --color-accent-700: #c2410c;
+}
+
+body {
+  font-family: "Sarabun", sans-serif;
+  background-color: #eef2f0;
+  color: #1e293b;
+}
+
+h1, h2, h3, h4, .font-heading {
+  font-family: "Prompt", sans-serif;
+}
+
+/* Custom Scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: #f1f5f9;
+}
+::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
+}
+
+/* Official Thai Memo / Form A4 Paper Styling (210mm x 297mm) */
+.a4-paper-sheet {
+  width: 210mm;
+  min-width: 210mm;
+  max-width: 210mm;
+  min-height: 297mm;
+  padding: 14mm 18mm;
+  background: #ffffff;
+  color: #000000;
+  font-family: "TH Sarabun New", "Sarabun", sans-serif;
+  font-size: 14.5pt;
+  line-height: 1.5;
+  box-shadow: 0 12px 35px rgba(0, 0, 0, 0.25);
+  margin: 0 auto;
+  box-sizing: border-box;
+  transform-origin: top center;
+  transition: transform 0.15s ease;
+  overflow: visible;
+}
+
+.a4-fixed-container {
+  width: 174mm;
+  max-width: 174mm;
+  box-sizing: border-box;
+}
+
+/* Exact PDF Form 3 Container (166mm net width with 22mm L/R margins) */
+.form3-pdf-sheet {
+  padding: 15mm 22mm !important;
+  font-family: "TH Sarabun New", "Sarabun", sans-serif;
+  font-size: 15pt !important;
+  line-height: 1.48 !important;
+  color: #000000;
+}
+
+.form3-pdf-container {
+  width: 166mm;
+  max-width: 166mm;
+  box-sizing: border-box;
+}
+
+.form3-pdf-table {
+  width: 166mm;
+  max-width: 166mm;
+  table-layout: fixed;
+  border-collapse: collapse;
+  margin-bottom: 4px;
+}
+
+.form3-pdf-table td {
+  padding: 0 0 2px 0;
+  vertical-align: bottom;
+  line-height: 1.48;
+  color: #000000;
+  overflow: visible;
+}
+
+.form3-pdf-label {
+  white-space: nowrap;
+  vertical-align: bottom;
+  padding-bottom: 2px;
+}
+
+.form3-pdf-dots-center {
+  border-bottom: 1.15px dotted #000000;
+  text-align: center;
+  padding: 1px 4px 2px 4px;
+  vertical-align: bottom;
+  word-break: break-word;
+  color: #000000;
+}
+
+.form3-pdf-dots-left {
+  border-bottom: 1.15px dotted #000000;
+  text-align: left;
+  padding: 1px 6px 2px 8px;
+  vertical-align: bottom;
+  word-break: break-word;
+  color: #000000;
+}
+
+/* Official Thai Form 4 Landscape A4 Paper (297mm x 210mm, 12mm Margins = 273mm Net Width) */
+.a4-landscape-sheet {
+  width: 297mm;
+  min-width: 297mm;
+  max-width: 297mm;
+  min-height: 210mm;
+  padding: 11mm 12mm;
+  background: #ffffff;
+  color: #000000;
+  font-family: "TH Sarabun New", "Sarabun", sans-serif;
+  font-size: 13pt;
+  line-height: 1.35;
+  box-shadow: 0 12px 35px rgba(0, 0, 0, 0.25);
+  margin: 0 auto;
+  box-sizing: border-box;
+  transform-origin: top center;
+  transition: transform 0.15s ease;
+  overflow: visible;
+}
+
+.a4-landscape-container {
+  width: 273mm;
+  max-width: 273mm;
+  box-sizing: border-box;
+}
+
+.form4-grid-table {
+  width: 273mm;
+  max-width: 273mm;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: 11.5pt;
+  line-height: 1.3;
+  color: #000000;
+}
+
+.form4-grid-table th,
+.form4-grid-table td {
+  border: 1px solid #1e293b;
+  padding: 4px 4px;
+  vertical-align: top;
+  word-wrap: break-word;
+  overflow-wrap: break-word;
+  color: #000000;
+}
+
+.form4-grid-table th {
+  text-align: center;
+  vertical-align: middle;
+  font-weight: normal;
+  background-color: #ffffff;
+}
+
+.memo-table {
+  width: 174mm;
+  max-width: 174mm;
+  table-layout: fixed;
+  border-collapse: collapse;
+  margin-bottom: 6px;
+}
+
+.memo-table td {
+  padding: 0 0 3px 0;
+  vertical-align: bottom;
+  line-height: 1.55;
+  overflow: visible;
+  color: #000000;
+}
+
+.memo-label {
+  white-space: nowrap;
+  padding-bottom: 4px;
+  vertical-align: bottom;
+}
+
+.memo-dots-center {
+  border-bottom: 1.25px dotted #1e293b;
+  text-align: center;
+  padding: 2px 4px 5px 4px;
+  line-height: 1.55;
+  vertical-align: bottom;
+  overflow: visible;
+  word-break: break-word;
+  color: #000000;
+}
+
+.memo-dots-left {
+  border-bottom: 1.25px dotted #1e293b;
+  text-align: left;
+  padding: 2px 6px 5px 6px;
+  line-height: 1.55;
+  vertical-align: bottom;
+  overflow: visible;
+  word-break: break-word;
+  color: #000000;
+}
+
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 0;
+  }
+  body * {
+    visibility: hidden;
+  }
+  body.printing-form3 #form3PrintArea,
+  body.printing-form3 #form3PrintArea * {
+    visibility: visible;
+  }
+  body.printing-form3 #form3Modal,
+  body.printing-form3 #form3ScrollWrapper {
+    position: static !important;
+    overflow: visible !important;
+    background: transparent !important;
+    backdrop-filter: none !important;
+  }
+  body.printing-form3 #form3PrintArea {
+    position: fixed;
+    left: 0;
+    top: 0;
+    width: 210mm !important;
+    min-width: 210mm !important;
+    max-width: 210mm !important;
+    min-height: 297mm !important;
+    margin: 0 !important;
+    padding: 15mm 22mm !important;
+    transform: scale(1) !important;
+    box-shadow: none !important;
+    z-index: 99999;
+    background: #ffffff !important;
+  }
+  body.printing-logbook #vehicleLogbookModal,
+  body.printing-logbook #logbookScrollWrapper {
+    position: static !important;
+    overflow: visible !important;
+    background: transparent !important;
+    backdrop-filter: none !important;
+  }
+  body.printing-logbook #logbookPrintArea,
+  body.printing-logbook #logbookPrintArea * {
+    visibility: visible;
+  }
+  body.printing-logbook #logbookPrintArea {
+    position: fixed;
+    left: 0;
+    top: 0;
+    width: 210mm !important;
+    min-width: 210mm !important;
+    max-width: 210mm !important;
+    min-height: 297mm !important;
+    margin: 0 !important;
+    padding: 14mm 14mm !important;
+    transform: scale(1) !important;
+    box-shadow: none !important;
+    z-index: 99999;
+    background: #ffffff !important;
+  }
+  @page landscapeForm4 {
+    size: A4 landscape;
+    margin: 0;
+  }
+  body.printing-form4 #form4Modal,
+  body.printing-form4 #form4ScrollWrapper {
+    position: static !important;
+    overflow: visible !important;
+    background: transparent !important;
+    backdrop-filter: none !important;
+  }
+  body.printing-form4 #form4PrintArea,
+  body.printing-form4 #form4PrintArea * {
+    visibility: visible;
+  }
+  body.printing-form4 #form4PrintArea {
+    page: landscapeForm4;
+    position: fixed;
+    left: 0;
+    top: 0;
+    width: 297mm !important;
+    min-width: 297mm !important;
+    max-width: 297mm !important;
+    min-height: 210mm !important;
+    margin: 0 !important;
+    padding: 11mm 12mm !important;
+    transform: scale(1) !important;
+    box-shadow: none !important;
+    z-index: 99999;
+    background: #ffffff !important;
+  }
+  body.printing-annual #annualSummaryModal,
+  body.printing-annual #annualScrollWrapper {
+    position: static !important;
+    overflow: visible !important;
+    background: transparent !important;
+    backdrop-filter: none !important;
+  }
+  body.printing-annual #annualPrintArea,
+  body.printing-annual #annualPrintArea * {
+    visibility: visible;
+  }
+  body.printing-annual #annualPrintArea {
+    position: fixed;
+    left: 0;
+    top: 0;
+    width: 210mm !important;
+    min-width: 210mm !important;
+    max-width: 210mm !important;
+    min-height: 297mm !important;
+    margin: 0 !important;
+    padding: 14mm 16mm !important;
+    transform: scale(1) !important;
+    box-shadow: none !important;
+    z-index: 99999;
+    background: #ffffff !important;
+  }
+  body:not(.printing-form3):not(.printing-logbook):not(.printing-form4):not(.printing-annual) .split-right,
+  body:not(.printing-form3):not(.printing-logbook):not(.printing-form4):not(.printing-annual) .split-right * {
+    visibility: visible;
+  }
+  body:not(.printing-form3):not(.printing-logbook):not(.printing-form4):not(.printing-annual) .split-right {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100% !important;
+  }
+  .no-print {
+    display: none !important;
+  }
+}
