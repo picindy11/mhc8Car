@@ -18,6 +18,12 @@ const {
   $id,
   announcementPopupSession,
   appState,
+  authorizeServerAction,
+  canAccessAllReports,
+  canAccessAnnualSummary,
+  canAccessForm3,
+  canDispatchVehicles,
+  canManageStaffDirectory,
   canOfficialActForDirector,
   cloudSyncState,
   ensureCoreSystemUsers,
@@ -28,24 +34,30 @@ const {
   formatTimeThai,
   formStateFlags,
   getAnnouncementSignature,
+  getEffectivePermissions,
   getOfficialPosition,
   getVal,
   hasAcknowledgedCurrentAnnouncement,
   initInMemoryDefaults,
   isLoggedIn,
+  isVehicleSupervisor,
   lookupStaffPosition,
   openAnnouncementPopup,
   openLoginModal,
   openModal,
   populateLoginDatalist,
   populateOfficialDropdowns,
+  recordActivityLog,
+  renderActivityAuditFeed,
   renderAnnouncementUI,
   renderUserAccountsTable,
   setText,
   setVal,
   showToast,
   stripThaiPrefix,
+  switchDashboardRoom,
   syncAnnouncementPopupContent,
+  syncServerRbacSession,
   syncStaffDirectoryWithUsers,
   updateCloudSyncUI,
   updateLiveClock,
@@ -81,7 +93,7 @@ export function populateForm3BookingSelector(selectedBookingId = ''): void {
   const sel = $id('f3_bookingSelector') as HTMLSelectElement | null;
   if (!sel) return;
   const sorted = [...appState.bookings]
-    .filter((b) => b.status !== 'rejected')
+    .filter((b) => b.status !== 'rejected' && canAccessForm3(b))
     .sort((a, b) => (b.startDate || '').localeCompare(a.startDate || ''));
 
   sel.innerHTML =
@@ -110,6 +122,17 @@ export function openForm3Modal(bookingId = ''): void {
     openLoginModal();
     return;
   }
+  if (bookingId) {
+    const targetBooking = appState.bookings.find((item) => item.id === bookingId);
+    if (targetBooking && !canAccessForm3(targetBooking)) {
+      showToast('สิทธิ์ของคุณสามารถเปิดดู/พิมพ์เฉพาะใบขอรถของตนเองหรือทริปที่ได้รับมอบหมายเท่านั้นค่ะ', 'error');
+      return;
+    }
+  }
+  const canSelectAnyRequester = canDispatchVehicles() || isVehicleSupervisor() || canAccessAllReports();
+  const officialMgrSec = $id('f3OfficialManagerSection');
+  if (officialMgrSec) officialMgrSec.classList.toggle('hidden', !canManageStaffDirectory());
+
   formStateFlags.f3DispatcherManualOverride = false;
   fuelDash.populateStaffDropdowns();
   populateOfficialDropdowns();
@@ -119,16 +142,18 @@ export function openForm3Modal(bookingId = ''): void {
   if (!getVal('f3_docDate')) setVal('f3_docDate', todayThai);
   if (!getVal('f3_approveDate')) setVal('f3_approveDate', getVal('f3_docDate') || todayThai);
 
+  const reqSelect = $id('f3_requester') as HTMLSelectElement | null;
   if (bookingId) {
     handleForm3BookingSelect();
   } else {
-    if (isLoggedIn() && appState.currentUser && !getVal('f3_requester')) {
+    if (appState.currentUser && (!canSelectAnyRequester || !getVal('f3_requester'))) {
       setVal('f3_requester', appState.currentUser.displayName);
       setVal(
         'f3_position',
         appState.currentUser.position || lookupStaffPosition(appState.currentUser.displayName)
       );
     }
+    if (reqSelect) reqSelect.disabled = !canSelectAnyRequester;
     if (!getVal('f3_startDate')) setVal('f3_startDate', todayIso);
     if (!getVal('f3_endDate')) setVal('f3_endDate', getVal('f3_startDate') || todayIso);
     syncForm3EndDateMin();
@@ -155,13 +180,20 @@ export function previewCurrentFormAsForm3(): void {
     openLoginModal();
     return;
   }
+  const canSelectAnyRequester = canDispatchVehicles() || isVehicleSupervisor() || canAccessAllReports();
+  const officialMgrSec = $id('f3OfficialManagerSection');
+  if (officialMgrSec) officialMgrSec.classList.toggle('hidden', !canManageStaffDirectory());
+
   formStateFlags.f3DispatcherManualOverride = false;
   fuelDash.populateStaffDropdowns();
   populateOfficialDropdowns();
   populateForm3BookingSelector('');
   const todayIso = new Date().toISOString().split('T')[0];
   const todayThai = formatThaiDateFull(todayIso);
-  const requester = getVal('reqStaffSelect');
+  const requester =
+    !canSelectAnyRequester && appState.currentUser
+      ? appState.currentUser.displayName
+      : getVal('reqStaffSelect');
   const fullVehicle = getVal('reqVehicleInput') || LOCKED_VEHICLES[0].name;
   const splitVeh = splitVehicleTypeAndPlate(fullVehicle);
   const driver = getVal('reqDriverInput') || LOCKED_DRIVERS[0].name;
@@ -170,7 +202,14 @@ export function previewCurrentFormAsForm3(): void {
 
   setVal('f3_docDate', todayThai);
   setVal('f3_requester', requester);
-  setVal('f3_position', getVal('reqPositionInput') || lookupStaffPosition(requester));
+  const reqSelect = $id('f3_requester') as HTMLSelectElement | null;
+  if (reqSelect) reqSelect.disabled = !canSelectAnyRequester;
+  setVal(
+    'f3_position',
+    (!canSelectAnyRequester && appState.currentUser?.position) ||
+      getVal('reqPositionInput') ||
+      lookupStaffPosition(requester)
+  );
   setVal('f3_location', getVal('reqLocationInput'));
   setVal('f3_purpose', getVal('reqPurposeInput'));
   setVal('f3_passengers', getVal('reqPassengersInput') || '1');
@@ -201,7 +240,13 @@ export function handleForm3BookingSelect(): void {
   if (!id) return;
   const b = appState.bookings.find((item) => item.id === id);
   if (!b) return;
+  if (!canAccessForm3(b)) {
+    showToast('สิทธิ์ของคุณสามารถเปิดดู/พิมพ์เฉพาะใบขอรถของตนเองหรือทริปที่ได้รับมอบหมายเท่านั้นค่ะ', 'error');
+    setVal('f3_bookingSelector', '');
+    return;
+  }
 
+  const canSelectAnyRequester = canDispatchVehicles() || isVehicleSupervisor() || canAccessAllReports();
   formStateFlags.f3DispatcherManualOverride = false;
   fuelDash.populateStaffDropdowns();
   const createdIso = (b.createdAt || b.startDate || '').split('T')[0];
@@ -216,6 +261,8 @@ export function handleForm3BookingSelect(): void {
 
   setVal('f3_docDate', docDateThai);
   setVal('f3_requester', b.requester || '');
+  const reqSelect = $id('f3_requester') as HTMLSelectElement | null;
+  if (reqSelect) reqSelect.disabled = !canSelectAnyRequester;
   setVal('f3_position', b.position || lookupStaffPosition(b.requester));
   setVal('f3_location', b.location || '');
   setVal('f3_purpose', b.purpose || '');
@@ -352,7 +399,13 @@ export function toggleForm3OfficialManager(): void {
   }
 }
 
-export function addForm3Official(): void {
+export async function addForm3Official(): Promise<void> {
+  if (!canManageStaffDirectory()) {
+    showToast('เฉพาะ Super Admin หรือหัวหน้างาน/ผู้มีสิทธิ์จัดการบุคลากรเท่านั้นที่เพิ่มรายชื่อผู้มีอำนาจได้ค่ะ', 'error');
+    return;
+  }
+  if (!(await authorizeServerAction('officials.manage'))) return;
+
   const name = getVal('f3NewOfficialName').trim();
   const position = getVal('f3NewOfficialPos').trim();
   const canActChk = $id('f3NewOfficialCanAct') as HTMLInputElement | null;
@@ -369,6 +422,7 @@ export function addForm3Official(): void {
     setVal('f3_dispatcherName', existing.name);
     setVal('f3_dispatcherPos', existing.position);
     handleForm3DispatcherChange();
+    recordActivityLog('system', 'อัปเดตรายชื่อผู้สั่งจ่ายรถ', `อัปเดต "${name}" (${position})`, existing.id);
     showToast(`อัปเดตตำแหน่งของ "${name}" เรียบร้อยแล้ว`, 'success');
   } else {
     const newOfficial: OfficialInfo = {
@@ -384,13 +438,20 @@ export function addForm3Official(): void {
     setVal('f3_dispatcherName', newOfficial.name);
     setVal('f3_dispatcherPos', newOfficial.position);
     handleForm3DispatcherChange();
+    recordActivityLog('system', 'เพิ่มรายชื่อผู้สั่งจ่ายรถ', `เพิ่ม "${name}" (${position})`, newOfficial.id);
     showToast(`เพิ่ม "${name}" เข้ารายชื่อผู้สั่งจ่ายรถและผู้อนุญาตแล้ว`, 'success');
   }
   setVal('f3NewOfficialName', '');
   setVal('f3NewOfficialPos', '');
 }
 
-export function deleteForm3Official(officialId: string): void {
+export async function deleteForm3Official(officialId: string): Promise<void> {
+  if (!canManageStaffDirectory()) {
+    showToast('เฉพาะ Super Admin หรือหัวหน้างาน/ผู้มีสิทธิ์จัดการบุคลากรเท่านั้นที่ลบรายชื่อผู้มีอำนาจได้ค่ะ', 'error');
+    return;
+  }
+  if (!(await authorizeServerAction('officials.manage'))) return;
+
   const idx = appState.authorizedOfficials.findIndex((o) => o.id === officialId);
   if (idx < 0) return;
   const target = appState.authorizedOfficials[idx];
@@ -402,6 +463,7 @@ export function deleteForm3Official(officialId: string): void {
   if (window.CloudDB) window.CloudDB.deleteOfficial(officialId);
   populateOfficialDropdowns();
   handleForm3ApproverChange();
+  recordActivityLog('system', 'ลบรายชื่อผู้สั่งจ่ายรถ', `ลบ "${target.name}" ออกจากรายชื่อผู้มีอำนาจ`, officialId);
   showToast(`ลบรายชื่อ "${target.name}" แล้ว`, 'info');
 }
 
@@ -611,6 +673,10 @@ export function openAnnualSummaryModal(): void {
   if (!isLoggedIn()) {
     showToast('กรุณาเข้าสู่ระบบก่อนใช้งานรายงานสรุปประจำปีงบประมาณค่ะ', 'warning');
     openLoginModal();
+    return;
+  }
+  if (!canAccessAnnualSummary()) {
+    showToast('เฉพาะ Super Admin หรือหัวหน้างาน/ผู้มีสิทธิ์ดูรายงานเท่านั้นที่เปิดรายงานสรุปประจำปีได้ค่ะ', 'error');
     return;
   }
   initAnnualSummarySelectors();
@@ -952,6 +1018,12 @@ export async function saveAnnualSummaryToCloud(): Promise<void> {
     openLoginModal();
     return;
   }
+  if (!canAccessAnnualSummary()) {
+    showToast('เฉพาะ Super Admin หรือหัวหน้างาน/ผู้มีสิทธิ์ดูรายงานเท่านั้นที่บันทึกรายงานสรุปประจำปีได้ค่ะ', 'error');
+    return;
+  }
+  if (!(await authorizeServerAction('report.annual'))) return;
+
   const fy = getVal('annFiscalYearSelect') || '2570';
   const key = `ann_${fy}`;
   const payload: AnnualSummaryRecord = {
@@ -967,6 +1039,12 @@ export async function saveAnnualSummaryToCloud(): Promise<void> {
   if (window.CloudDB && typeof window.CloudDB.saveAnnualSummary === 'function') {
     await window.CloudDB.saveAnnualSummary(payload);
   }
+  recordActivityLog(
+    'system',
+    'บันทึกรายงานสรุปประจำปีงบประมาณ',
+    `บันทึกรายงานสรุปปีงบประมาณ พ.ศ. ${fy}`,
+    key
+  );
   showToast('บันทึกรายงานสรุปประจำปีงบประมาณเรียบร้อยแล้ว', 'success');
 }
 
@@ -1134,9 +1212,14 @@ export function registerLegacyGlobals(): void {
 
 function refreshAllOpenViewsFromCloud(): void {
   fuelDash.renderDashboard();
+  renderActivityAuditFeed();
   const fsCal = $id('fullscreenCalendarModal');
   if (fsCal && !fsCal.classList.contains('hidden')) {
     fuelDash.renderFullscreenCalendar();
+  }
+  const myJobsModal = $id('myJobsModal');
+  if (myJobsModal && !myJobsModal.classList.contains('hidden')) {
+    logForm4.renderMyJobsModalContent();
   }
   const f3Modal = $id('form3Modal');
   if (f3Modal && !f3Modal.classList.contains('hidden')) {
@@ -1183,6 +1266,9 @@ export function initLegacyApp(): () => void {
     if (Array.isArray(savedData.vehicleLogs)) {
       appState.vehicleLogs = savedData.vehicleLogs;
     }
+    if (Array.isArray(savedData.activityLogs)) {
+      appState.activityLogs = savedData.activityLogs;
+    }
     if (savedData.logbookSettings) {
       appState.logbookSettings = savedData.logbookSettings;
     }
@@ -1212,6 +1298,8 @@ export function initLegacyApp(): () => void {
   fuelDash.initProvinceSelector();
   fuelDash.resetBookingForm();
   updateTelegramStatusUI();
+  switchDashboardRoom('home');
+  renderActivityAuditFeed();
 
   const unsubCloud = startCloudAuthAndRealtimeSync({
     onAuthChanged: (user) => {
@@ -1279,6 +1367,11 @@ export function initLegacyApp(): () => void {
       window.CloudDB.saveAll();
       refreshAllOpenViewsFromCloud();
     },
+    onActivityLogsSnapshot: (items) => {
+      appState.activityLogs = items;
+      window.CloudDB.saveAll();
+      renderActivityAuditFeed();
+    },
     onLogbookSettingsSnapshot: (items) => {
       appState.logbookSettings = items;
       window.CloudDB.saveAll();
@@ -1320,8 +1413,13 @@ export function initLegacyApp(): () => void {
       if (appState.currentUser) {
         const refreshed = appState.userAccounts.find((u) => u.id === appState.currentUser?.id);
         if (refreshed) {
-          appState.currentUser = { ...refreshed };
+          appState.currentUser = { ...refreshed, permissions: getEffectivePermissions(refreshed) };
+          void syncServerRbacSession(appState.currentUser);
           updateOperatorUIAndPermissions();
+          fuelDash.renderDashboard();
+          if (!$id('myJobsModal')?.classList.contains('hidden')) {
+            logForm4.renderMyJobsModalContent();
+          }
         }
       }
       if (!$id('userManagementModal')?.classList.contains('hidden')) {

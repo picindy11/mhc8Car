@@ -202,7 +202,7 @@ export const form3ModalHtml = `
                     </div>
 
                     <!-- Inline Official Manager for Transfers / New Appointees -->
-                    <div class="bg-slate-50 border border-slate-200 rounded-xl p-2.5 space-y-2">
+                    <div id="f3OfficialManagerSection" class="bg-slate-50 border border-slate-200 rounded-xl p-2.5 space-y-2">
                         <button type="button" onclick="toggleForm3OfficialManager()" class="w-full flex items-center justify-between text-[11px] font-heading font-bold text-slate-800">
                             <span><i class="fa-solid fa-user-plus text-moph-600 mr-1"></i> เพิ่ม / จัดการรายชื่อผู้สั่งจ่ายรถ &amp; ผู้อนุญาต (กรณีโยกย้าย)</span>
                             <i id="f3OfficialMgrChevron" class="fa-solid fa-chevron-down text-[10px]"></i>

@@ -1,10 +1,15 @@
 import {
+  ActivityCategory,
+  ActivityLogEntry,
   AppState,
   AUTHORIZED_OFFICIALS,
   BookingRecord,
+  BookingStatus,
   ConflictItem,
+  DashboardRoom,
   DEFAULT_AUTHORIZED_OFFICIALS,
   DEFAULT_STAFF_DIRECTORY,
+  DriverType,
   LOCKED_DRIVERS,
   LOCKED_VEHICLES,
   OfficialInfo,
@@ -13,6 +18,8 @@ import {
   THAI_MONTHS_SHORT,
   ENGLISH_MONTHS,
   UserAccount,
+  UserPermissions,
+  UserRole,
 } from '../data/constants';
 import {
   CloudSyncStatus,
@@ -24,6 +31,7 @@ import {
   getCloudSyncUid,
   signInCloudGoogle,
   signOutCloudGoogle,
+  writeActivityLogDoc,
   writeAnnouncementDoc,
   writeAnnualSummaryDoc,
   writeBookingDoc,
@@ -57,6 +65,7 @@ declare global {
       saveAnnualSummary: (a?: any) => boolean;
       saveAnnouncement: (a?: any) => Promise<boolean>;
       saveTelegram: (t?: any) => Promise<boolean>;
+      saveActivityLog: (entry?: ActivityLogEntry) => boolean;
     };
     appState: AppState;
     DEFAULT_STAFF_DIRECTORY: typeof DEFAULT_STAFF_DIRECTORY;
@@ -68,10 +77,12 @@ export const dashboardHooks: {
   renderDashboard: () => void;
   populateStaffDropdowns: () => void;
   renderForm3Preview: () => void;
+  refreshDriverAdvisoryTrips: () => void;
 } = {
   renderDashboard: () => {},
   populateStaffDropdowns: () => {},
   renderForm3Preview: () => {},
+  refreshDriverAdvisoryTrips: () => {},
 };
 
 export const cloudSyncState = {
@@ -99,12 +110,15 @@ export function createInitialAppState(): AppState {
     currentMonth: new Date().getMonth(),
     currentYear: new Date().getFullYear(),
     selectedDateFilter: null,
+    activeRoom: 'home',
+    activityFilter: 'all',
     currentUser: null,
     userAccounts: [],
     staffDirectory: [...DEFAULT_STAFF_DIRECTORY],
     authorizedOfficials: [...DEFAULT_AUTHORIZED_OFFICIALS],
     bookings: [],
     vehicleLogs: [],
+    activityLogs: [],
     logbookSettings: {},
     activeLogbookDocType: 'bk06',
     form4Records: {},
@@ -416,6 +430,7 @@ export const CloudDB = {
         authorizedOfficials: appState.authorizedOfficials,
         bookings: appState.bookings,
         vehicleLogs: appState.vehicleLogs,
+        activityLogs: appState.activityLogs.slice(0, 120),
         logbookSettings: appState.logbookSettings,
         form4Records: appState.form4Records,
         annualSummaries: appState.annualSummaries,
@@ -516,6 +531,11 @@ export const CloudDB = {
         return false;
       }
     }
+    return ok;
+  },
+  saveActivityLog(entry?: ActivityLogEntry) {
+    const ok = this.saveAll();
+    if (entry) fireCloudSync(writeActivityLogDoc(entry), 'ความเคลื่อนไหวในระบบ');
     return ok;
   },
 };
@@ -716,6 +736,73 @@ export function persistBookings(singleBooking: BookingRecord | null = null): voi
 // =========================================================================
 // 2. USER AUTHENTICATION & HIERARCHICAL PERMISSIONS
 // =========================================================================
+export function getDefaultPermissionsForRole(role?: UserRole | string): UserPermissions {
+  if (role === 'super_admin' || role === 'vehicle_admin') {
+    return {
+      dispatch: true,
+      approve: true,
+      reports: true,
+      staff: true,
+      announcement: true,
+      drive: false,
+    };
+  }
+  if (role === 'driver') {
+    return {
+      dispatch: false,
+      approve: false,
+      reports: false,
+      staff: false,
+      announcement: false,
+      drive: true,
+    };
+  }
+  return {
+    dispatch: false,
+    approve: false,
+    reports: false,
+    staff: false,
+    announcement: false,
+    drive: false,
+  };
+}
+
+export function getEffectivePermissions(user?: UserAccount | null): UserPermissions {
+  const role = user?.role || 'user';
+  const base = getDefaultPermissionsForRole(role);
+  if (!user || !user.permissions) {
+    return base;
+  }
+  return {
+    dispatch: user.permissions.dispatch !== undefined ? Boolean(user.permissions.dispatch) : base.dispatch,
+    approve: user.permissions.approve !== undefined ? Boolean(user.permissions.approve) : base.approve,
+    reports: user.permissions.reports !== undefined ? Boolean(user.permissions.reports) : base.reports,
+    staff: user.permissions.staff !== undefined ? Boolean(user.permissions.staff) : base.staff,
+    announcement: user.permissions.announcement !== undefined ? Boolean(user.permissions.announcement) : base.announcement,
+    drive: user.permissions.drive !== undefined ? Boolean(user.permissions.drive) : base.drive,
+  };
+}
+
+export function inferDefaultDriverType(u: Pick<UserAccount, 'username' | 'displayName' | 'role' | 'driverType'>): DriverType {
+  if (u.driverType === 'main' || u.driverType === 'reserve' || u.driverType === 'none') {
+    return u.driverType;
+  }
+  const uname = String(u.username || '').toLowerCase();
+  if (uname === 'patiphat' || stripThaiPrefix(u.displayName) === stripThaiPrefix('นายปฏิพัทธ์ สอนสุภาพ')) {
+    return 'reserve';
+  }
+  if (
+    u.role === 'driver' ||
+    uname === 'theerawat' ||
+    uname === 'assawathewin' ||
+    stripThaiPrefix(u.displayName) === stripThaiPrefix('นายธีราวัฒน์ อาสนะ') ||
+    stripThaiPrefix(u.displayName) === stripThaiPrefix('นายอัศวเทวินทร์ ไพบูลย์')
+  ) {
+    return 'main';
+  }
+  return 'none';
+}
+
 export function buildDefaultUserAccounts(): UserAccount[] {
   const accounts: UserAccount[] = [
     {
@@ -725,6 +812,8 @@ export function buildDefaultUserAccounts(): UserAccount[] {
       displayName: 'ผู้ดูแลระบบหลัก (Super Admin)',
       position: 'ผู้ดูแลระบบงานยานพาหนะ ศูนย์สุขภาพจิตที่ 8',
       role: 'super_admin',
+      driverType: 'none',
+      permissions: getDefaultPermissionsForRole('super_admin'),
       isSystemRoot: true,
     },
     {
@@ -734,6 +823,8 @@ export function buildDefaultUserAccounts(): UserAccount[] {
       displayName: 'นางอรัญญา สมัครไทย',
       position: 'ผู้อำนวยการศูนย์สุขภาพจิตที่ 8',
       role: 'vehicle_admin',
+      driverType: 'none',
+      permissions: getDefaultPermissionsForRole('vehicle_admin'),
       isSystemRoot: false,
     },
     {
@@ -743,6 +834,8 @@ export function buildDefaultUserAccounts(): UserAccount[] {
       displayName: 'นางสาวมัณฑิกา ประชากิจ',
       position: 'นักวิชาการสาธารณสุขชำนาญการ',
       role: 'vehicle_admin',
+      driverType: 'none',
+      permissions: getDefaultPermissionsForRole('vehicle_admin'),
       isSystemRoot: false,
     },
     {
@@ -752,6 +845,8 @@ export function buildDefaultUserAccounts(): UserAccount[] {
       displayName: 'นางสาวกิชชญา ภูวดิษฐ์เดชากุล',
       position: 'นักวิชาการคอมพิวเตอร์ปฏิบัติการ',
       role: 'vehicle_admin',
+      driverType: 'none',
+      permissions: getDefaultPermissionsForRole('vehicle_admin'),
       isSystemRoot: false,
     },
     {
@@ -759,8 +854,10 @@ export function buildDefaultUserAccounts(): UserAccount[] {
       username: 'patiphat',
       password: 'mhc8',
       displayName: 'นายปฏิพัทธ์ สอนสุภาพ',
-      position: 'นักวิชาการเผยแพร่',
-      role: 'vehicle_admin',
+      position: 'นักวิชาการเผยแพร่ (พนักงานขับรถสำรอง)',
+      role: 'driver',
+      driverType: 'reserve',
+      permissions: getDefaultPermissionsForRole('driver'),
       isSystemRoot: false,
     },
     {
@@ -768,8 +865,10 @@ export function buildDefaultUserAccounts(): UserAccount[] {
       username: 'theerawat',
       password: 'mhc8',
       displayName: 'นายธีราวัฒน์ อาสนะ',
-      position: 'พนักงานบริการ',
-      role: 'vehicle_admin',
+      position: 'พนักงานบริการ (พนักงานขับรถหลัก)',
+      role: 'driver',
+      driverType: 'main',
+      permissions: getDefaultPermissionsForRole('driver'),
       isSystemRoot: false,
     },
     {
@@ -777,8 +876,10 @@ export function buildDefaultUserAccounts(): UserAccount[] {
       username: 'assawathewin',
       password: 'mhc8',
       displayName: 'นายอัศวเทวินทร์ ไพบูลย์',
-      position: 'พนักงานบริการ',
-      role: 'vehicle_admin',
+      position: 'พนักงานบริการ (พนักงานขับรถหลัก)',
+      role: 'driver',
+      driverType: 'main',
+      permissions: getDefaultPermissionsForRole('driver'),
       isSystemRoot: false,
     },
   ];
@@ -788,13 +889,19 @@ export function buildDefaultUserAccounts(): UserAccount[] {
       (u) => u.displayName === st.name || stripThaiPrefix(u.displayName) === stripThaiPrefix(st.name)
     );
     if (!exists) {
+      const role: UserRole =
+        st.role === 'super_admin' || st.role === 'vehicle_admin' || st.role === 'driver' || st.role === 'user'
+          ? st.role
+          : 'user';
       accounts.push({
         id: 'usr_' + (st.id || idx),
         username: `staff${String(idx + 1).padStart(2, '0')}`,
         password: 'mhc8',
         displayName: st.name,
         position: st.position,
-        role: st.role || 'user',
+        role,
+        driverType: role === 'driver' ? inferDefaultDriverType({ username: '', displayName: st.name, role }) : 'none',
+        permissions: getDefaultPermissionsForRole(role),
         isSystemRoot: false,
       });
     }
@@ -818,20 +925,26 @@ export function syncStaffDirectoryWithUsers(): void {
       (u) => u.displayName === st.name || stripThaiPrefix(u.displayName) === stripThaiPrefix(st.name)
     );
     if (!exists) {
-      const isVehicleAdminStaff = [
-        'นางสาวมัณฑิกา ประชากิจ',
-        'นางสาวกิชชญา ภูวดิษฐ์เดชากุล',
-        'นายปฏิพัทธ์ สอนสุภาพ',
-        'นายธีราวัฒน์ อาสนะ',
-        'นายอัศวเทวินทร์ ไพบูลย์',
-      ].includes(st.name);
+      const isSupervisorStaff = ['นางสาวมัณฑิกา ประชากิจ', 'นางสาวกิชชญา ภูวดิษฐ์เดชากุล', 'นางอรัญญา สมัครไทย'].includes(st.name);
+      const isDriverStaff = ['นายปฏิพัทธ์ สอนสุภาพ', 'นายธีราวัฒน์ อาสนะ', 'นายอัศวเทวินทร์ ไพบูลย์'].includes(st.name);
+      const staffRole: UserRole =
+        st.role === 'super_admin' || st.role === 'vehicle_admin' || st.role === 'driver' || st.role === 'user'
+          ? st.role
+          : 'user';
+      const resolvedRole: UserRole = isSupervisorStaff
+        ? 'vehicle_admin'
+        : isDriverStaff
+          ? 'driver'
+          : staffRole;
       const newAcc: UserAccount = {
         id: 'usr_' + (st.id || idx),
         username: `staff${String(appState.userAccounts.length + 1).padStart(2, '0')}`,
         password: 'mhc8',
         displayName: st.name,
         position: st.position || 'บุคลากรศูนย์สุขภาพจิตที่ 8',
-        role: isVehicleAdminStaff ? 'vehicle_admin' : st.role || 'user',
+        role: resolvedRole,
+        driverType: resolvedRole === 'driver' ? inferDefaultDriverType({ username: '', displayName: st.name, role: resolvedRole }) : 'none',
+        permissions: getDefaultPermissionsForRole(resolvedRole),
         isSystemRoot: false,
       };
       appState.userAccounts.push(newAcc);
@@ -858,6 +971,8 @@ export function ensureCoreSystemUsers(): void {
       displayName: 'ผู้ดูแลระบบหลัก (Super Admin)',
       position: 'ผู้ดูแลระบบงานยานพาหนะ ศูนย์สุขภาพจิตที่ 8',
       role: 'super_admin',
+      driverType: 'none',
+      permissions: getDefaultPermissionsForRole('super_admin'),
       isSystemRoot: true,
     });
   } else {
@@ -870,10 +985,154 @@ export function ensureCoreSystemUsers(): void {
       displayName: existingRoot.displayName || 'ผู้ดูแลระบบหลัก (Super Admin)',
       position: existingRoot.position || 'ผู้ดูแลระบบงานยานพาหนะ ศูนย์สุขภาพจิตที่ 8',
       role: 'super_admin',
+      driverType: existingRoot.driverType || 'none',
+      permissions: getDefaultPermissionsForRole('super_admin'),
       isSystemRoot: true,
     };
     appState.userAccounts.splice(rootIdx, 1);
     appState.userAccounts.unshift(normalizedRoot);
+  }
+
+  // Upgrade legacy driver accounts (patiphat, theerawat, assawathewin) from vehicle_admin -> driver unless manually customized by Super Admin
+  const legacyDriverMap: Record<string, DriverType> = {
+    patiphat: 'reserve',
+    theerawat: 'main',
+    assawathewin: 'main',
+  };
+  appState.userAccounts = appState.userAccounts.map((u) => {
+    const uname = String(u.username || '').toLowerCase();
+    const mappedDriverType = legacyDriverMap[uname];
+    if (mappedDriverType && u.role === 'vehicle_admin' && !u.roleCustomized) {
+      return {
+        ...u,
+        role: 'driver' as UserRole,
+        driverType: mappedDriverType,
+        permissions: getDefaultPermissionsForRole('driver'),
+      };
+    }
+    return {
+      ...u,
+      driverType: u.driverType || inferDefaultDriverType(u),
+      permissions: getEffectivePermissions(u),
+    };
+  });
+}
+
+const serverRbacState = {
+  bearerToken: '',
+  lastSyncedSig: '',
+};
+
+export async function syncServerRbacSession(user: UserAccount | null): Promise<void> {
+  if (!user) {
+    serverRbacState.bearerToken = '';
+    serverRbacState.lastSyncedSig = '';
+    return;
+  }
+  const perms = getEffectivePermissions(user);
+  const sig = JSON.stringify([user.id, user.username, user.displayName, user.role, user.driverType, perms]);
+  if (serverRbacState.bearerToken && serverRbacState.lastSyncedSig === sig) {
+    return;
+  }
+  try {
+    const resp = await fetch('/api/auth/session', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: user.id,
+        username: user.username,
+        displayName: user.displayName,
+        role: user.role,
+        driverType: user.driverType || inferDefaultDriverType(user),
+        permissions: perms,
+        isSystemRoot: Boolean(user.isSystemRoot),
+      }),
+    });
+    if (resp.ok) {
+      const data = await resp.json();
+      if (data && data.token) {
+        serverRbacState.bearerToken = String(data.token);
+        serverRbacState.lastSyncedSig = sig;
+        dashboardHooks.refreshDriverAdvisoryTrips();
+      }
+    }
+  } catch {
+    // Allow offline fallback seamlessly when backend is unreachable
+  }
+}
+
+export function clearServerRbacSession(): void {
+  serverRbacState.bearerToken = '';
+  serverRbacState.lastSyncedSig = '';
+}
+
+export function getServerSessionBearerToken(): string {
+  return serverRbacState.bearerToken;
+}
+
+export async function authorizeServerAction(
+  action: string,
+  context?: { targetRequester?: string; targetDriver?: string; bookingStatus?: string }
+): Promise<boolean> {
+  if (!appState.currentUser) {
+    showToast('กรุณาเข้าสู่ระบบก่อนดำเนินการค่ะ', 'warning');
+    openLoginModal();
+    return false;
+  }
+  if (!serverRbacState.bearerToken) {
+    await syncServerRbacSession(appState.currentUser);
+  }
+  if (!serverRbacState.bearerToken) {
+    return true;
+  }
+  try {
+    const resp = await fetch('/api/rbac/authorize', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${serverRbacState.bearerToken}`,
+      },
+      body: JSON.stringify({
+        action,
+        targetRequester: context?.targetRequester || '',
+        targetDriver: context?.targetDriver || '',
+        bookingStatus: context?.bookingStatus || '',
+      }),
+    });
+    if (resp.status === 401) {
+      serverRbacState.bearerToken = '';
+      await syncServerRbacSession(appState.currentUser);
+      if (serverRbacState.bearerToken) {
+        const retry = await fetch('/api/rbac/authorize', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${serverRbacState.bearerToken}`,
+          },
+          body: JSON.stringify({
+            action,
+            targetRequester: context?.targetRequester || '',
+            targetDriver: context?.targetDriver || '',
+            bookingStatus: context?.bookingStatus || '',
+          }),
+        });
+        if (!retry.ok) {
+          const errData = await retry.json().catch(() => null);
+          showToast(errData?.reason || 'สิทธิ์ของคุณไม่รองรับการดำเนินการนี้', 'error');
+          return false;
+        }
+        return true;
+      }
+      return true;
+    }
+    if (resp.status === 403) {
+      const errData = await resp.json().catch(() => null);
+      showToast(errData?.reason || 'สิทธิ์ของคุณไม่รองรับการดำเนินการนี้', 'error');
+      return false;
+    }
+    return true;
+  } catch {
+    return true;
   }
 }
 
@@ -882,31 +1141,163 @@ export function isLoggedIn(): boolean {
 }
 
 export function isSuperAdmin(): boolean {
-  return Boolean(appState.currentUser && appState.currentUser.role === 'super_admin');
+  return Boolean(appState.currentUser && (appState.currentUser.role === 'super_admin' || appState.currentUser.isSystemRoot));
 }
 
-export function isVehicleAdmin(): boolean {
+export function isDriverRole(): boolean {
+  return Boolean(appState.currentUser && appState.currentUser.role === 'driver');
+}
+
+export function isVehicleSupervisor(): boolean {
   return Boolean(
     appState.currentUser &&
-      (appState.currentUser.role === 'vehicle_admin' || appState.currentUser.role === 'super_admin')
+      (appState.currentUser.role === 'vehicle_admin' || appState.currentUser.role === 'super_admin' || appState.currentUser.isSystemRoot)
   );
 }
 
+export function hasPermission(permKey: keyof UserPermissions, user?: UserAccount | null): boolean {
+  const target = user !== undefined ? user : appState.currentUser;
+  if (!target) return false;
+  if ((target.role === 'super_admin' || target.isSystemRoot) && permKey !== 'drive') {
+    return true;
+  }
+  const perms = getEffectivePermissions(target);
+  return Boolean(perms[permKey]);
+}
+
+export function canDispatchVehicles(): boolean {
+  return Boolean(isLoggedIn() && (isSuperAdmin() || hasPermission('dispatch')));
+}
+
 export function canApproveVehicles(): boolean {
-  return isVehicleAdmin();
+  return Boolean(isLoggedIn() && (isSuperAdmin() || hasPermission('approve')));
+}
+
+export function isVehicleAdmin(): boolean {
+  return Boolean(isLoggedIn() && (isVehicleSupervisor() || hasPermission('dispatch') || hasPermission('approve')));
+}
+
+export function canAccessAllReports(): boolean {
+  return Boolean(isLoggedIn() && (isSuperAdmin() || hasPermission('reports')));
+}
+
+export function canManageStaffDirectory(): boolean {
+  return Boolean(isLoggedIn() && (isSuperAdmin() || hasPermission('staff')));
+}
+
+export function canEditAnnouncement(): boolean {
+  return Boolean(isLoggedIn() && (isSuperAdmin() || hasPermission('announcement')));
+}
+
+export function canAccessMyJobs(): boolean {
+  return Boolean(isLoggedIn() && (isVehicleSupervisor() || isDriverRole() || hasPermission('drive')));
+}
+
+export function canAccessLogbookAndForm4(): boolean {
+  return Boolean(isLoggedIn() && (isSuperAdmin() || hasPermission('reports') || isDriverRole() || hasPermission('drive')));
+}
+
+export function canAccessAnnualSummary(): boolean {
+  return Boolean(isLoggedIn() && (isSuperAdmin() || hasPermission('reports')));
+}
+
+export function canManageTelegram(): boolean {
+  return isSuperAdmin();
+}
+
+export function canManageUsers(): boolean {
+  return isSuperAdmin();
+}
+
+export function canViewFleetStatistics(): boolean {
+  return Boolean(
+    isLoggedIn() &&
+      (isSuperAdmin() ||
+        isVehicleSupervisor() ||
+        isDriverRole() ||
+        hasPermission('drive') ||
+        hasPermission('dispatch') ||
+        hasPermission('approve') ||
+        hasPermission('reports'))
+  );
+}
+
+export function canCloseDriverTrip(booking: BookingRecord): boolean {
+  if (!isLoggedIn() || !appState.currentUser) return false;
+  if (booking.status === 'rejected') return false;
+  if (isSuperAdmin() || hasPermission('dispatch') || hasPermission('reports')) return true;
+  if (isDriverRole() || hasPermission('drive')) {
+    return stripThaiPrefix(booking.driver) === stripThaiPrefix(appState.currentUser.displayName);
+  }
+  return false;
+}
+
+export function canAccessForm3(booking?: BookingRecord): boolean {
+  if (!isLoggedIn() || !appState.currentUser) return false;
+  if (!booking) return true;
+  if (isVehicleSupervisor() || hasPermission('dispatch') || hasPermission('reports')) return true;
+  const isOwner = stripThaiPrefix(booking.requester) === stripThaiPrefix(appState.currentUser.displayName);
+  const isAssignedDriver =
+    (isDriverRole() || hasPermission('drive')) &&
+    stripThaiPrefix(booking.driver) === stripThaiPrefix(appState.currentUser.displayName);
+  return isOwner || isAssignedDriver;
 }
 
 export function canEditBookingRecord(booking: BookingRecord): boolean {
   if (!isLoggedIn() || !appState.currentUser) return false;
-  if (isVehicleAdmin()) return true;
-  return stripThaiPrefix(booking.requester) === stripThaiPrefix(appState.currentUser.displayName);
+  if (isVehicleSupervisor() || hasPermission('dispatch')) return true;
+  const isOwner = stripThaiPrefix(booking.requester) === stripThaiPrefix(appState.currentUser.displayName);
+  return isOwner && booking.status === 'pending';
 }
 
 export function canDeleteBookingRecord(booking: BookingRecord): boolean {
   if (!isLoggedIn() || !appState.currentUser) return false;
-  if (isVehicleAdmin()) return true;
+  if (isVehicleSupervisor() || hasPermission('dispatch')) return true;
   const isOwner = stripThaiPrefix(booking.requester) === stripThaiPrefix(appState.currentUser.displayName);
   return isOwner && booking.status === 'pending';
+}
+
+export function formatRoleThai(role: string, driverType?: DriverType): string {
+  if (role === 'super_admin') return 'Super Admin';
+  if (role === 'vehicle_admin') return 'หัวหน้างาน';
+  if (role === 'driver') {
+    return driverType === 'reserve' ? 'พนักงานขับรถ (สำรอง)' : 'พนักงานขับรถ (หลัก)';
+  }
+  return 'ผู้ใช้งาน';
+}
+
+export function getBookingStatusMeta(status?: BookingStatus | string): {
+  label: string;
+  badgeClass: string;
+} {
+  switch (status) {
+    case 'pending_director':
+      return {
+        label: 'รอ ผอ. อนุมัติ',
+        badgeClass: 'bg-sky-100 text-sky-800 border border-sky-200',
+      };
+    case 'approved':
+      return {
+        label: 'อนุมัติแล้ว',
+        badgeClass: 'bg-emerald-100 text-emerald-800 border border-emerald-200',
+      };
+    case 'completed':
+      return {
+        label: 'เสร็จสิ้นภารกิจ',
+        badgeClass: 'bg-blue-100 text-blue-800 border border-blue-200',
+      };
+    case 'rejected':
+      return {
+        label: 'ไม่อนุมัติ',
+        badgeClass: 'bg-rose-100 text-rose-700 border border-rose-200',
+      };
+    case 'pending':
+    default:
+      return {
+        label: 'รอจัดรถ',
+        badgeClass: 'bg-amber-100 text-amber-800 border border-amber-200',
+      };
+  }
 }
 
 export function populateLoginDatalist(): void {
@@ -919,26 +1310,32 @@ export function populateLoginDatalist(): void {
     const adminUsers = appState.userAccounts.filter(
       (u) => u.role === 'super_admin' || u.role === 'vehicle_admin'
     );
+    const driverUsers = appState.userAccounts.filter((u) => u.role === 'driver');
     const regularUsers = appState.userAccounts.filter(
-      (u) => u.role !== 'super_admin' && u.role !== 'vehicle_admin'
+      (u) => u.role !== 'super_admin' && u.role !== 'vehicle_admin' && u.role !== 'driver'
     );
 
     const renderOpt = (u: UserAccount) => {
       const roleTag =
         u.role === 'super_admin'
-          ? ` [${u.username} • แอดมินหลัก]`
+          ? ` [${u.username} • Super Admin]`
           : u.role === 'vehicle_admin'
-            ? ' [งานยานพาหนะ/ผู้บริหาร]'
-            : '';
+            ? ' [หัวหน้างาน/ผู้บริหาร]'
+            : u.role === 'driver'
+              ? ` [${u.driverType === 'reserve' ? 'พขร. สำรอง' : 'พขร. หลัก'}]`
+              : '';
       return `<option value="${escapeHtmlAttr(u.username)}">${escapeHtmlAttr(u.displayName)}${roleTag}</option>`;
     };
 
     let html = `<option value="">-- กรุณาเลือกชื่อผู้ใช้งาน / บุคลากร --</option>`;
     if (adminUsers.length > 0) {
-      html += `<optgroup label="ผู้ดูแลระบบ / ผู้บริหาร / งานยานพาหนะ">${adminUsers.map(renderOpt).join('')}</optgroup>`;
+      html += `<optgroup label="Super Admin / หัวหน้างาน / ผู้บริหาร">${adminUsers.map(renderOpt).join('')}</optgroup>`;
+    }
+    if (driverUsers.length > 0) {
+      html += `<optgroup label="พนักงานขับรถ (พขร.)">${driverUsers.map(renderOpt).join('')}</optgroup>`;
     }
     if (regularUsers.length > 0) {
-      html += `<optgroup label="บุคลากรศูนย์สุขภาพจิตที่ 8">${regularUsers.map(renderOpt).join('')}</optgroup>`;
+      html += `<optgroup label="ผู้ใช้งาน / บุคลากรศูนย์สุขภาพจิตที่ 8">${regularUsers.map(renderOpt).join('')}</optgroup>`;
     }
     selectEl.innerHTML = html;
     if (prevVal) selectEl.value = prevVal;
@@ -1026,6 +1423,11 @@ export function handleSelfChangePassword(): void {
   setVal('selfNewPwdInput', '');
   setVal('selfConfirmPwdInput', '');
   toggleSelfPasswordBox();
+  recordActivityLog(
+    'system',
+    'เปลี่ยนรหัสผ่านส่วนตัว',
+    `${appState.currentUser.displayName} อัปเดตรหัสผ่านเข้าสู่ระบบของตนเอง`
+  );
   showToast('เปลี่ยนรหัสผ่านส่วนตัวเรียบร้อยแล้ว', 'success');
 }
 
@@ -1036,7 +1438,8 @@ export function restoreSavedUserSession(): void {
     if (!savedId) return;
     const matched = appState.userAccounts.find((u) => u.id === savedId);
     if (matched) {
-      appState.currentUser = { ...matched };
+      appState.currentUser = { ...matched, permissions: getEffectivePermissions(matched) };
+      void syncServerRbacSession(appState.currentUser);
       updateOperatorUIAndPermissions();
     }
   } catch {
@@ -1056,17 +1459,21 @@ export function openLoginModal(): void {
     setText('sessionDisplayPos', appState.currentUser.position || 'บุคลากรศูนย์สุขภาพจิตที่ 8');
 
     const roleLabel = isSuperAdmin()
-      ? 'ผู้ดูแลระบบหลัก (Super Admin)'
-      : isVehicleAdmin()
-        ? 'แอดมินยานพาหนะ (อนุมัติ/จัดรถ/แก้ไข-ลบได้ทั้งหมด)'
-        : 'ผู้ใช้งานทั่วไป (ขอรถ/แก้ไขและลบของตนได้ก่อนอนุมัติ)';
+      ? 'Super Admin (ผู้ดูแลระบบทั้งหมด)'
+      : isVehicleSupervisor()
+        ? 'หัวหน้างาน (จัดรถ/อนุมัติ/รายงาน/บุคลากร)'
+        : isDriverRole()
+          ? formatRoleThai('driver', appState.currentUser.driverType)
+          : 'ผู้ใช้งานทั่วไป';
     setText('sessionDisplayRoleBadge', roleLabel);
 
     const permSummary = isSuperAdmin()
-      ? '• จัดการบัญชีผู้ใช้งาน รหัสผ่าน และกำหนดสิทธิ์ของบุคลากรทุกท่านได้\n• อนุมัติคำขอ จัดรถยนต์/คนขับ แก้ไข และลบรายการได้ทั้งหมด'
-      : isVehicleAdmin()
-        ? '• อนุมัติคำขอใช้รถ จัดรถยนต์ราชการ และสุ่ม/จัดพนักงานขับรถได้\n• แก้ไขข้อมูลและลบรายการจองคิวรถได้ทั้งหมด'
-        : '• บันทึกขอใช้รถยนต์ราชการและพิมพ์ใบขอรถ (แบบ 3) ได้\n• แก้ไขรายละเอียดของตนเองได้ (ล็อคช่องรถและคนขับ) และลบได้เฉพาะก่อนอนุมัติ';
+      ? '• จัดการบัญชีผู้ใช้งาน กำหนดบทบาท ติ๊กสิทธิ์รายบุคคล และตั้งค่า Telegram Bot\n• ทำงานได้ทุกอย่างที่หัวหน้างานทำได้ รวมถึงรายงานและอนุมัติคำขอทั้งหมด'
+      : isVehicleSupervisor()
+        ? '• อนุมัติคำขอ จัดรถและคนขับ แก้ไขคิว ออกประกาศ ทำรายงาน บก.06 / แบบ 4 และสรุปประจำปี\n• จัดการรายชื่อบุคลากรและผู้มีอำนาจสั่งจ่ายรถ (ไม่สามารถเข้าถึงตั้งค่า Telegram และจัดการยูสเซอร์)'
+        : isDriverRole()
+          ? '• เมนู "งานของฉัน": ดูทริปที่ได้รับมอบหมาย ลงเลขไมล์ แนบบิลน้ำมัน และปิดงานเมื่อกลับถึงศูนย์\n• ยื่นขอใช้รถในชื่อตนเอง และดูแบบ 3 / แบบ 4 / บก.06 เฉพาะทริปและรถที่ตนเองขับ'
+          : '• ยื่นคำขอใช้รถในชื่อตนเอง ติดตามสถานะ 5 ขั้นตอน และแก้ไข/ยกเลิกได้ระหว่าง "รอจัดรถ"\n• พิมพ์ใบขอรถ แบบ 3 ของตนเอง และใช้เครื่องคำนวณค่าน้ำมัน-ที่พัก-แผนที่';
     const summaryEl = $id('sessionPermissionSummary');
     if (summaryEl) summaryEl.innerHTML = permSummary.replace(/\n/g, '<br>');
 
@@ -1074,7 +1481,7 @@ export function openLoginModal(): void {
     if (selfPwdBox) selfPwdBox.classList.add('hidden');
 
     const manageBtn = $id('sessionManageUsersBtn');
-    if (manageBtn) manageBtn.classList.toggle('hidden', !isSuperAdmin());
+    if (manageBtn) manageBtn.classList.toggle('hidden', !canManageUsers());
   } else {
     if (loggedView) loggedView.classList.add('hidden');
     if (formView) formView.classList.remove('hidden');
@@ -1120,8 +1527,9 @@ export function handleLoginSubmit(e: Event): void {
     return;
   }
 
-  appState.currentUser = { ...matched };
+  appState.currentUser = { ...matched, permissions: getEffectivePermissions(matched) };
   formStateFlags.f4RecorderManualOverride = false;
+  void syncServerRbacSession(appState.currentUser);
 
   try {
     const rememberChk = $id('loginRememberChk') as HTMLInputElement | null;
@@ -1142,15 +1550,325 @@ export function handleLoginSubmit(e: Event): void {
 
 export function handleLogout(): void {
   appState.currentUser = null;
+  clearServerRbacSession();
   try {
     localStorage.removeItem('mhc8_saved_session_uid');
   } catch {
     // Ignore storage errors
   }
   closeModal('loginModal');
+  toggleHeaderDropdown(null);
   updateOperatorUIAndPermissions();
   dashboardHooks.renderDashboard();
   showToast('ออกจากระบบเรียบร้อยแล้ว', 'info');
+}
+
+let navOutsideClickBound = false;
+
+export function toggleHeaderDropdown(menuId: string | null): void {
+  const menus = ['navDocsMenu', 'navSettingsMenu'];
+  menus.forEach((id) => {
+    const el = $id(id);
+    if (!el) return;
+    if (menuId && id === menuId) {
+      el.classList.toggle('hidden');
+    } else {
+      el.classList.add('hidden');
+    }
+  });
+
+  if (!navOutsideClickBound) {
+    navOutsideClickBound = true;
+    document.addEventListener('click', (evt) => {
+      const target = evt.target as HTMLElement | null;
+      if (!target) return;
+      if (!target.closest('#navDocsDropdownWrap') && !target.closest('#navSettingsDropdownWrap')) {
+        ['navDocsMenu', 'navSettingsMenu'].forEach((id) => {
+          $id(id)?.classList.add('hidden');
+        });
+      }
+    });
+  }
+}
+
+export function switchDashboardRoom(room: DashboardRoom, focusBookingForm = false): void {
+  toggleHeaderDropdown(null);
+
+  const requestedFuelAnchor = room === 'fuel' && !focusBookingForm;
+  let targetRoom: 'home' | 'booking' | 'stats' = room === 'fuel' ? 'booking' : room;
+  if (targetRoom === 'stats' && !canViewFleetStatistics()) {
+    showToast('สิทธิ์ของคุณไม่สามารถดูหน้าสถิติการใช้รถได้ค่ะ (เฉพาะพนักงานขับรถ หลัก/สำรอง ขึ้นไป)', 'warning');
+    targetRoom = 'home';
+  }
+
+  appState.activeRoom = targetRoom;
+
+  const roomMap: Record<'home' | 'booking' | 'stats', string> = {
+    home: 'roomHome',
+    booking: 'roomBooking',
+    stats: 'roomStats',
+  };
+
+  (Object.keys(roomMap) as Array<'home' | 'booking' | 'stats'>).forEach((key) => {
+    const el = $id(roomMap[key]);
+    if (!el) return;
+    el.classList.toggle('hidden', key !== targetRoom);
+  });
+
+  const navBtnMap: Record<'home' | 'booking' | 'stats', string> = {
+    home: 'navRoomHomeBtn',
+    booking: 'navRoomBookingBtn',
+    stats: 'navRoomStatsBtn',
+  };
+
+  const activeNavCls =
+    'px-3 py-1.5 rounded-lg text-xs sm:text-sm font-heading font-bold text-moph-700 border-b-2 border-moph-600 bg-moph-50/70 flex items-center gap-1.5 shrink-0 whitespace-nowrap transition';
+  const inactiveNavCls =
+    'px-3 py-1.5 rounded-lg text-xs sm:text-sm font-heading font-semibold text-slate-600 hover:text-moph-700 hover:bg-slate-50 flex items-center gap-1.5 shrink-0 whitespace-nowrap transition';
+
+  (Object.keys(navBtnMap) as Array<'home' | 'booking' | 'stats'>).forEach((key) => {
+    const btn = $id(navBtnMap[key]);
+    if (!btn) return;
+    btn.className = key === targetRoom ? activeNavCls : inactiveNavCls;
+  });
+
+  if (targetRoom === 'booking' && focusBookingForm) {
+    const formCard = $id('bookingFormCard');
+    if (formCard) {
+      formCard.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+    const loc = $id('reqLocationInput') as HTMLInputElement | null;
+    if (loc) setTimeout(() => loc.focus(), 250);
+  } else if (targetRoom === 'booking' && requestedFuelAnchor) {
+    const fuelCard = $id('fuelCalculatorCard');
+    if (fuelCard) {
+      fuelCard.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    } else {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  } else {
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  if (targetRoom === 'booking') {
+    setTimeout(() => window.dispatchEvent(new Event('resize')), 60);
+  }
+}
+
+export function buildFallbackActivityLogs(): ActivityLogEntry[] {
+  const entries: ActivityLogEntry[] = [];
+  appState.bookings.forEach((b) => {
+    const statusLabel = getBookingStatusMeta(b.status).label;
+    entries.push({
+      id: `fallback_bk_${b.id}`,
+      actorName: b.requester || 'บุคลากร',
+      actorRole: 'user',
+      category: b.status === 'pending' ? 'booking' : b.status === 'completed' ? 'driver' : 'approval',
+      actionLabel:
+        b.status === 'completed'
+          ? 'ปิดงานภารกิจเรียบร้อย'
+          : b.status === 'approved'
+            ? 'อนุมัติและจัดรถยนต์ราชการแล้ว'
+            : b.status === 'pending_director'
+              ? 'จัดรถและส่งรอ ผอ. อนุมัติ'
+              : b.status === 'rejected'
+                ? 'ไม่อนุมัติคำขอใช้รถ'
+                : 'ยื่นคำขอใช้รถยนต์ราชการ',
+      detail: `${b.location || '-'} (${formatThaiDateShort(b.startDate)}) • ${b.vehicle || '-'} • สถานะ: ${statusLabel}`,
+      targetId: b.id,
+      createdAt: b.closedAt || b.approvedAt || b.dispatchedAt || b.createdAt || new Date().toISOString(),
+    });
+  });
+  appState.vehicleLogs.forEach((lg) => {
+    entries.push({
+      id: `fallback_lg_${lg.id}`,
+      actorName: lg.driver || 'พนักงานขับรถ',
+      actorRole: 'driver',
+      category: 'driver',
+      actionLabel: 'บันทึกเลขไมล์และค่าน้ำมัน',
+      detail: `${lg.destination || '-'} (${Number(lg.distance || 0).toLocaleString()} กม. / ${Number(lg.fuelCost || 0).toLocaleString()} บ.)`,
+      targetId: lg.bookingId || lg.id,
+      createdAt: lg.createdAt || new Date().toISOString(),
+    });
+  });
+  return entries.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()).slice(0, 40);
+}
+
+export function setActivityFeedFilter(filter: 'all' | ActivityCategory): void {
+  appState.activityFilter = filter;
+  renderActivityAuditFeed();
+}
+
+export function handleActivityLogClick(targetId: string, category: ActivityCategory): void {
+  if (category === 'booking' || category === 'approval' || category === 'driver') {
+    if (targetId && appState.bookings.some((b) => b.id === targetId)) {
+      switchDashboardRoom('booking');
+      const queueEl = $id('queueTableCard');
+      if (queueEl) setTimeout(() => queueEl.scrollIntoView({ behavior: 'smooth', block: 'start' }), 120);
+      return;
+    }
+    switchDashboardRoom('booking');
+  }
+}
+
+export function renderActivityAuditFeed(): void {
+  const listEl = $id('activityAuditList');
+  const countEl = $id('activityAuditCountLabel');
+  if (!listEl) return;
+
+  const activeFilter = appState.activityFilter || 'all';
+  (['all', 'booking', 'approval', 'driver', 'system'] as const).forEach((key) => {
+    const btn = $id(`actFilterBtn_${key}`);
+    if (!btn) return;
+    btn.className =
+      key === activeFilter
+        ? 'px-2.5 py-1 rounded-md text-[11px] font-heading font-semibold bg-white text-moph-700 shadow-xs whitespace-nowrap shrink-0 transition'
+        : 'px-2.5 py-1 rounded-md text-[11px] font-heading font-semibold text-slate-600 hover:text-slate-900 whitespace-nowrap shrink-0 transition';
+  });
+
+  const sourceList =
+    Array.isArray(appState.activityLogs) && appState.activityLogs.length > 0
+      ? appState.activityLogs
+      : buildFallbackActivityLogs();
+
+  const sorted = [...sourceList].sort(
+    (a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
+  );
+
+  const filtered =
+    activeFilter === 'all' ? sorted : sorted.filter((item) => item.category === activeFilter);
+
+  const displayList = filtered.slice(0, 60);
+  if (countEl) {
+    countEl.textContent = `${displayList.length.toLocaleString()} รายการ`;
+  }
+
+  if (displayList.length === 0) {
+    listEl.innerHTML = `
+      <div class="p-6 text-center text-slate-400 text-xs">
+        <i class="fa-regular fa-bell-slash text-xl mb-1.5 block text-slate-300"></i>
+        ยังไม่มีบันทึกความเคลื่อนไหวในหมวดหมู่นี้
+      </div>
+    `;
+    return;
+  }
+
+  const categoryMeta: Record<ActivityCategory, { icon: string; badgeCls: string; label: string }> = {
+    booking: {
+      icon: 'fa-calendar-plus text-sky-600',
+      badgeCls: 'bg-sky-50 text-sky-700 border-sky-200',
+      label: 'คำขอใช้รถ',
+    },
+    approval: {
+      icon: 'fa-stamp text-emerald-600',
+      badgeCls: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+      label: 'จัดรถ/อนุมัติ',
+    },
+    driver: {
+      icon: 'fa-gauge-high text-amber-600',
+      badgeCls: 'bg-amber-50 text-amber-700 border-amber-200',
+      label: 'ขับรถ/ไมล์',
+    },
+    system: {
+      icon: 'fa-sliders text-slate-600',
+      badgeCls: 'bg-slate-100 text-slate-700 border-slate-200',
+      label: 'ประกาศ/ตั้งค่า',
+    },
+  };
+
+  listEl.innerHTML = displayList
+    .map((item) => {
+      const meta = categoryMeta[item.category] || categoryMeta.system;
+      const dt = new Date(item.createdAt || '');
+      const dateStr = !isNaN(dt.getTime()) ? formatThaiDateShort(dt.toISOString().split('T')[0]) : '-';
+      const timeStr = !isNaN(dt.getTime())
+        ? `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')} น.`
+        : '';
+      const roleLabel = formatRoleThai(item.actorRole || 'user');
+      const isClickable = item.category === 'booking' || item.category === 'approval' || item.category === 'driver';
+
+      return `
+      <div ${isClickable ? `onclick="handleActivityLogClick('${escapeHtmlAttr(item.targetId || '')}', '${escapeHtmlAttr(item.category)}')"` : ''}
+        class="p-3 ${isClickable ? 'hover:bg-slate-50 cursor-pointer' : ''} transition space-y-1">
+        <div class="flex items-start justify-between gap-2">
+          <div class="flex items-center gap-1.5 min-w-0">
+            <i class="fa-solid ${meta.icon} text-xs shrink-0"></i>
+            <span class="font-heading font-bold text-slate-800 truncate">${escapeHtmlAttr(item.actionLabel)}</span>
+          </div>
+          <span class="px-1.5 py-0.5 rounded border text-[10px] font-semibold shrink-0 ${meta.badgeCls}">
+            ${escapeHtmlAttr(meta.label)}
+          </span>
+        </div>
+        <div class="text-[11px] text-slate-600 leading-snug break-words">
+          ${escapeHtmlAttr(item.detail)}
+        </div>
+        <div class="flex items-center justify-between gap-2 text-[10px] text-slate-400 pt-0.5">
+          <span class="truncate">
+            <strong class="text-slate-600 font-semibold">${escapeHtmlAttr(item.actorName)}</strong> (${escapeHtmlAttr(roleLabel)})
+          </span>
+          <span class="tabular-nums shrink-0">${dateStr} ${timeStr}</span>
+        </div>
+      </div>
+    `;
+    })
+    .join('');
+}
+
+export function recordActivityLog(
+  category: ActivityCategory,
+  actionLabel: string,
+  detail: string,
+  targetId = ''
+): void {
+  const actorName = (appState.currentUser?.displayName || 'ผู้ใช้งานระบบ').slice(0, 200);
+  const actorRole = appState.currentUser?.role || 'user';
+  const entry: ActivityLogEntry = {
+    id: `act_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    actorName,
+    actorRole,
+    category,
+    actionLabel: String(actionLabel || '').slice(0, 200),
+    detail: String(detail || '').slice(0, 1000),
+    targetId: String(targetId || '').slice(0, 128),
+    createdAt: new Date().toISOString(),
+  };
+
+  appState.activityLogs = [entry, ...(appState.activityLogs || [])].slice(0, 150);
+  if (window.CloudDB && typeof window.CloudDB.saveActivityLog === 'function') {
+    window.CloudDB.saveActivityLog(entry);
+  }
+  renderActivityAuditFeed();
+}
+
+export function scrollToDashboardSection(sectionId: string, focusForm = false): void {
+  toggleHeaderDropdown(null);
+  if (sectionId === 'top') {
+    switchDashboardRoom('home');
+    return;
+  }
+  if (sectionId === 'bookingFormCard' || sectionId === 'queueTableCard') {
+    switchDashboardRoom('booking', focusForm && sectionId === 'bookingFormCard');
+    if (!focusForm) {
+      $id(sectionId)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+    return;
+  }
+  if (sectionId === 'monthlyStatsCard' || sectionId === 'fleetDriverStatsRow') {
+    switchDashboardRoom('stats');
+    return;
+  }
+  if (sectionId === 'fuelCalculatorCard') {
+    switchDashboardRoom('fuel');
+    return;
+  }
+  const el = $id(sectionId);
+  if (el) {
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    if (focusForm) {
+      const loc = $id('reqLocationInput') as HTMLInputElement | null;
+      if (loc) setTimeout(() => loc.focus(), 350);
+    }
+  }
 }
 
 export function updateOperatorUIAndPermissions(): void {
@@ -1159,8 +1877,26 @@ export function updateOperatorUIAndPermissions(): void {
   const roleBadge = $id('currentRoleBadge');
   const opDisplay = $id('currentOperatorDisplay');
   const superAdminBtn = $id('superAdminUsersBtn');
+  const telegramBtn = $id('telegramHeaderBtn');
   const editAnnBtn = $id('editAnnouncementBtn');
   const loginBanner = $id('bookingLoginRequiredBanner');
+
+  const navMyJobsBtn = $id('navMyJobsBtn');
+  const navMyJobsBadge = $id('navMyJobsBadge');
+  const navRoomStatsBtn = $id('navRoomStatsBtn');
+  const navDocLogbookBtn = $id('navDocLogbookBtn');
+  const navDocForm4Btn = $id('navDocForm4Btn');
+  const navDocAnnualBtn = $id('navDocAnnualBtn');
+  const navSettingsWrap = $id('navSettingsDropdownWrap');
+  const navSetStaffBtn = $id('navSetStaffBtn');
+  const navSetTelegramBtn = $id('navSetTelegramBtn');
+  const navSetUsersBtn = $id('navSetUsersBtn');
+
+  const manageStaffHeaderBtn = $id('manageStaffDirectoryHeaderBtn');
+  const kpiAnnualBtn = $id('kpiAnnualSummaryBtn');
+  const queueOpenLogbookBtn = $id('queueOpenLogbookBtn');
+  const queueOpenForm4Btn = $id('queueOpenForm4Btn');
+  const notifBellBtn = $id('notifBellBtn');
 
   if (isLoggedIn() && appState.currentUser) {
     if (authBtn)
@@ -1169,21 +1905,23 @@ export function updateOperatorUIAndPermissions(): void {
     if (avatarCircle) {
       avatarCircle.className =
         'w-7 h-7 rounded-full bg-moph-600 text-white flex items-center justify-center text-xs shrink-0';
-      avatarCircle.innerHTML = '<i class="fa-solid fa-user-check"></i>';
+      avatarCircle.innerHTML = isDriverRole()
+        ? '<i class="fa-solid fa-steering-wheel"></i>'
+        : '<i class="fa-solid fa-user-check"></i>';
     }
     if (roleBadge) {
-      roleBadge.textContent = isSuperAdmin()
-        ? 'Super Admin'
-        : isVehicleAdmin()
-          ? 'แอดมินยานพาหนะ'
-          : 'ผู้ใช้งานทั่วไป';
-      roleBadge.className = 'px-1.5 py-0.5 text-[9px] font-bold rounded bg-moph-600 text-white leading-none';
+      roleBadge.textContent = formatRoleThai(appState.currentUser.role, appState.currentUser.driverType);
+      roleBadge.className = isSuperAdmin()
+        ? 'px-1.5 py-0.5 text-[9px] font-bold rounded bg-slate-900 text-amber-300 leading-none'
+        : isVehicleSupervisor()
+          ? 'px-1.5 py-0.5 text-[9px] font-bold rounded bg-moph-600 text-white leading-none'
+          : isDriverRole()
+            ? 'px-1.5 py-0.5 text-[9px] font-bold rounded bg-teal-600 text-white leading-none'
+            : 'px-1.5 py-0.5 text-[9px] font-bold rounded bg-sky-600 text-white leading-none';
     }
     if (opDisplay) {
       opDisplay.innerHTML = `${escapeHtmlAttr(appState.currentUser.displayName)} <i class="fa-solid fa-chevron-down text-[10px] text-moph-700 ml-0.5"></i>`;
     }
-    if (superAdminBtn) superAdminBtn.classList.toggle('hidden', !isSuperAdmin());
-    if (editAnnBtn) editAnnBtn.classList.toggle('hidden', !isVehicleAdmin());
     if (loginBanner) loginBanner.classList.add('hidden');
   } else {
     if (authBtn)
@@ -1202,17 +1940,82 @@ export function updateOperatorUIAndPermissions(): void {
     if (opDisplay) {
       opDisplay.innerHTML = `คลิกเพื่อเข้าสู่ระบบ <i class="fa-solid fa-right-to-bracket text-xs text-accent-600 ml-0.5"></i>`;
     }
-    if (superAdminBtn) superAdminBtn.classList.add('hidden');
-    if (editAnnBtn) editAnnBtn.classList.add('hidden');
     if (loginBanner) loginBanner.classList.remove('hidden');
   }
 
-  const canManageFleet = isVehicleAdmin();
+  const showMyJobs = canAccessMyJobs();
+  const showLogbookForm4 = canAccessLogbookAndForm4();
+  const showAnnual = canAccessAnnualSummary();
+  const showStaff = canManageStaffDirectory();
+  const showTelegram = canManageTelegram();
+  const showUsers = canManageUsers();
+  const showAnySettings = showStaff || showTelegram || showUsers;
+
+  if (superAdminBtn) superAdminBtn.classList.toggle('hidden', !showUsers);
+  if (telegramBtn) telegramBtn.classList.toggle('hidden', !showTelegram);
+  if (editAnnBtn) editAnnBtn.classList.toggle('hidden', !canEditAnnouncement());
+
+  if (navMyJobsBtn) navMyJobsBtn.classList.toggle('hidden', !showMyJobs);
+  const driverHomeCard = $id('driverHomeAdvisoryCard');
+  if (driverHomeCard) driverHomeCard.classList.toggle('hidden', !showMyJobs);
+  dashboardHooks.refreshDriverAdvisoryTrips();
+  if (navMyJobsBadge && appState.currentUser) {
+    const activeDriverJobs =
+      isDriverRole() || hasPermission('drive')
+        ? appState.bookings.filter(
+            (b) =>
+              b.status === 'approved' &&
+              stripThaiPrefix(b.driver) === stripThaiPrefix(appState.currentUser!.displayName)
+          ).length
+        : 0;
+    navMyJobsBadge.textContent = String(activeDriverJobs);
+    navMyJobsBadge.classList.toggle('hidden', activeDriverJobs === 0);
+  } else if (navMyJobsBadge) {
+    navMyJobsBadge.classList.add('hidden');
+  }
+
+  const showStats = canViewFleetStatistics();
+  if (navRoomStatsBtn) navRoomStatsBtn.classList.toggle('hidden', !showStats);
+  if (!showStats) {
+    $id('roomStats')?.classList.add('hidden');
+    if (appState.activeRoom === 'stats') {
+      switchDashboardRoom('home');
+    }
+  }
+
+  if (navDocLogbookBtn) navDocLogbookBtn.classList.toggle('hidden', !showLogbookForm4);
+  if (navDocForm4Btn) navDocForm4Btn.classList.toggle('hidden', !showLogbookForm4);
+  if (navDocAnnualBtn) navDocAnnualBtn.classList.toggle('hidden', !showAnnual);
+
+  if (navSettingsWrap) navSettingsWrap.classList.toggle('hidden', !showAnySettings);
+  if (navSetStaffBtn) navSetStaffBtn.classList.toggle('hidden', !showStaff);
+  if (navSetTelegramBtn) navSetTelegramBtn.classList.toggle('hidden', !showTelegram);
+  if (navSetUsersBtn) navSetUsersBtn.classList.toggle('hidden', !showUsers);
+
+  if (manageStaffHeaderBtn) manageStaffHeaderBtn.classList.toggle('hidden', !showStaff);
+  if (kpiAnnualBtn) kpiAnnualBtn.classList.toggle('hidden', !showAnnual);
+  if (queueOpenLogbookBtn) queueOpenLogbookBtn.classList.toggle('hidden', !showLogbookForm4);
+  if (queueOpenForm4Btn) queueOpenForm4Btn.classList.toggle('hidden', !showLogbookForm4);
+  if (notifBellBtn) {
+    notifBellBtn.classList.toggle(
+      'hidden',
+      !(canDispatchVehicles() || canApproveVehicles() || canAccessMyJobs())
+    );
+  }
+
+  const canManageFleet = isVehicleSupervisor() || hasPermission('dispatch');
   const vehicleEl = $id('reqVehicleInput') as HTMLSelectElement | null;
   const driverEl = $id('reqDriverInput') as HTMLSelectElement | null;
   const statusEl = $id('reqStatusInput') as HTMLSelectElement | null;
+  const vehicleWrap = $id('reqVehicleFieldWrap');
+  const driverWrap = $id('reqDriverFieldWrap');
+  const regularUserQueueNote = $id('reqRegularUserQueueNote');
   const randomBtn = $id('btnRandomDriverForm');
   const reqSelectEl = $id('reqStaffSelect') as HTMLSelectElement | null;
+
+  if (vehicleWrap) vehicleWrap.classList.toggle('hidden', !canManageFleet);
+  if (driverWrap) driverWrap.classList.toggle('hidden', !canManageFleet);
+  if (regularUserQueueNote) regularUserQueueNote.classList.toggle('hidden', canManageFleet);
 
   if (vehicleEl) vehicleEl.disabled = !canManageFleet;
   if (driverEl) driverEl.disabled = !canManageFleet;
@@ -1237,8 +2040,14 @@ export function updateOperatorUIAndPermissions(): void {
       reqSelectEl.disabled = true;
       if (rHint) rHint.classList.remove('hidden');
     } else {
-      reqSelectEl.disabled = false;
-      if (rHint) rHint.classList.add('hidden');
+      const customOpt = document.createElement('option');
+      customOpt.value = appState.currentUser.displayName;
+      customOpt.textContent = `${appState.currentUser.displayName} (${appState.currentUser.position || 'บุคลากร'})`;
+      reqSelectEl.appendChild(customOpt);
+      reqSelectEl.value = customOpt.value;
+      setVal('reqPositionInput', appState.currentUser.position || lookupStaffPosition(customOpt.value));
+      reqSelectEl.disabled = true;
+      if (rHint) rHint.classList.remove('hidden');
     }
   } else if (reqSelectEl) {
     reqSelectEl.disabled = false;
@@ -1246,11 +2055,38 @@ export function updateOperatorUIAndPermissions(): void {
   }
 }
 
+export function onNewUserRolePresetChange(): void {
+  const role = (getVal('newUsrRole') || 'user') as UserRole;
+  const preset = getDefaultPermissionsForRole(role);
+  const driverTypeSel = $id('newUsrDriverType') as HTMLSelectElement | null;
+  if (driverTypeSel) {
+    driverTypeSel.value = role === 'driver' ? 'main' : 'none';
+  }
+  (Object.keys(preset) as Array<keyof UserPermissions>).forEach((k) => {
+    const chk = $id(`newUsrPerm_${k}`) as HTMLInputElement | null;
+    if (chk) chk.checked = preset[k];
+  });
+}
+
+export function onRowUserRolePresetChange(idx: number): void {
+  const role = (getVal(`usrRole_${idx}`) || 'user') as UserRole;
+  const preset = getDefaultPermissionsForRole(role);
+  const driverTypeSel = $id(`usrDriverType_${idx}`) as HTMLSelectElement | null;
+  if (driverTypeSel) {
+    driverTypeSel.value = role === 'driver' ? (driverTypeSel.value === 'reserve' ? 'reserve' : 'main') : 'none';
+  }
+  (Object.keys(preset) as Array<keyof UserPermissions>).forEach((k) => {
+    const chk = $id(`usrPerm_${idx}_${k}`) as HTMLInputElement | null;
+    if (chk) chk.checked = preset[k];
+  });
+}
+
 export function openUserManagementModal(): void {
-  if (!isSuperAdmin()) {
-    showToast('เฉพาะผู้ดูแลระบบหลัก (dmhmhc08) เท่านั้นที่สามารถจัดการยูสเซอร์ได้ค่ะ', 'error');
+  if (!canManageUsers()) {
+    showToast('เฉพาะ Super Admin (dmhmhc08) เท่านั้นที่สามารถจัดการบัญชีและกำหนดบทบาทได้ค่ะ', 'error');
     return;
   }
+  onNewUserRolePresetChange();
   renderUserAccountsTable();
   openModal('userManagementModal');
 }
@@ -1258,26 +2094,59 @@ export function openUserManagementModal(): void {
 export function renderUserAccountsTable(): void {
   const tbody = $id('userAccountsTableBody');
   if (!tbody) return;
+  const permItems: Array<{ key: keyof UserPermissions; label: string }> = [
+    { key: 'dispatch', label: 'จัดรถ' },
+    { key: 'approve', label: 'อนุมัติ' },
+    { key: 'reports', label: 'รายงาน/บก.06' },
+    { key: 'staff', label: 'บุคลากร' },
+    { key: 'announcement', label: 'ประกาศ' },
+    { key: 'drive', label: 'ขับรถ' },
+  ];
+
   tbody.innerHTML = appState.userAccounts
-    .map(
-      (u, idx) => `
-    <tr class="hover:bg-slate-50">
+    .map((u, idx) => {
+      const perms = getEffectivePermissions(u);
+      const dType = u.driverType || inferDefaultDriverType(u);
+      return `
+    <tr class="hover:bg-slate-50 align-top">
       <td class="py-2 px-2.5">
         <div class="font-bold text-slate-800">${escapeHtmlAttr(u.displayName)}</div>
         <div class="text-[11px] text-slate-500">${escapeHtmlAttr(u.position || '')}</div>
       </td>
-      <td class="py-2 px-2.5 font-mono font-semibold text-slate-700">${escapeHtmlAttr(u.username)}</td>
+      <td class="py-2 px-2.5 font-mono font-semibold text-slate-700 whitespace-nowrap">${escapeHtmlAttr(u.username)}</td>
       <td class="py-2 px-2.5">
         <input type="text" id="usrPwd_${idx}" value="${escapeHtmlAttr(u.password)}"
-          class="w-28 rounded border border-slate-300 px-2 py-1 text-xs font-mono bg-white">
+          class="w-24 rounded border border-slate-300 px-2 py-1 text-xs font-mono bg-white">
+      </td>
+      <td class="py-2 px-2.5 space-y-1">
+        <select id="usrRole_${idx}" ${u.isSystemRoot ? 'disabled' : ''} onchange="onRowUserRolePresetChange(${idx})"
+          class="w-full rounded border border-slate-300 px-2 py-1 text-xs bg-white font-semibold">
+          <option value="user" ${u.role === 'user' ? 'selected' : ''}>ผู้ใช้งาน</option>
+          <option value="driver" ${u.role === 'driver' ? 'selected' : ''}>พนักงานขับรถ</option>
+          <option value="vehicle_admin" ${u.role === 'vehicle_admin' ? 'selected' : ''}>หัวหน้างาน</option>
+          <option value="super_admin" ${u.role === 'super_admin' ? 'selected' : ''}>Super Admin</option>
+        </select>
+        <select id="usrDriverType_${idx}" ${u.isSystemRoot ? 'disabled' : ''}
+          class="w-full rounded border border-slate-200 px-2 py-1 text-[11px] bg-slate-50">
+          <option value="none" ${dType === 'none' ? 'selected' : ''}>ไม่ใช่ พขร.</option>
+          <option value="main" ${dType === 'main' ? 'selected' : ''}>พขร. หลัก (ร่วมสุ่ม)</option>
+          <option value="reserve" ${dType === 'reserve' ? 'selected' : ''}>พขร. สำรอง (ไม่ร่วมสุ่ม)</option>
+        </select>
       </td>
       <td class="py-2 px-2.5">
-        <select id="usrRole_${idx}" ${u.isSystemRoot ? 'disabled' : ''}
-          class="rounded border border-slate-300 px-2 py-1 text-xs bg-white">
-          <option value="user" ${u.role === 'user' ? 'selected' : ''}>ยูสเซอร์ธรรมดา</option>
-          <option value="vehicle_admin" ${u.role === 'vehicle_admin' ? 'selected' : ''}>แอดมินยานพาหนะ</option>
-          <option value="super_admin" ${u.role === 'super_admin' ? 'selected' : ''}>แอดมินหลัก (Super Admin)</option>
-        </select>
+        <div class="grid grid-cols-2 sm:grid-cols-3 gap-x-2 gap-y-1 text-[11px]">
+          ${permItems
+            .map(
+              (item) => `
+            <label class="inline-flex items-center gap-1 cursor-pointer whitespace-nowrap">
+              <input type="checkbox" id="usrPerm_${idx}_${item.key}" ${perms[item.key] ? 'checked' : ''} ${u.isSystemRoot ? 'disabled' : ''}
+                class="rounded text-moph-600">
+              <span>${item.label}</span>
+            </label>
+          `
+            )
+            .join('')}
+        </div>
       </td>
       <td class="py-2 px-2.5 text-center space-x-1 whitespace-nowrap">
         <button type="button" onclick="saveUserAccountRow(${idx})" class="px-2.5 py-1 rounded bg-moph-600 hover:bg-moph-700 text-white text-[11px] font-semibold">
@@ -1285,7 +2154,7 @@ export function renderUserAccountsTable(): void {
         </button>
         ${
           u.isSystemRoot
-            ? '<span class="text-[10px] text-slate-400 px-1">บัญชีหลัก</span>'
+            ? '<span class="text-[10px] text-slate-400 px-1 block mt-1">บัญชีหลัก</span>'
             : `
           <button type="button" onclick="deleteUserAccountRow(${idx})" class="px-2 py-1 rounded bg-rose-50 hover:bg-rose-100 text-rose-600 text-[11px] font-semibold">
             ลบ
@@ -1294,45 +2163,89 @@ export function renderUserAccountsTable(): void {
         }
       </td>
     </tr>
-  `
-    )
+  `;
+    })
     .join('');
 }
 
-export function saveUserAccountRow(idx: number): void {
+export async function saveUserAccountRow(idx: number): Promise<void> {
+  if (!(await authorizeServerAction('users.manage'))) return;
   const u = appState.userAccounts[idx];
   if (!u) return;
   const newPwd = getVal(`usrPwd_${idx}`).trim();
-  const newRole = getVal(`usrRole_${idx}`);
+  const newRole = (getVal(`usrRole_${idx}`) || u.role) as UserRole;
+  const newDriverType = (getVal(`usrDriverType_${idx}`) || 'none') as DriverType;
   if (newPwd) u.password = newPwd;
-  if (!u.isSystemRoot && newRole) u.role = newRole;
+  if (!u.isSystemRoot) {
+    u.role = newRole;
+    u.driverType = newDriverType;
+    u.roleCustomized = true;
+    u.permissions = {
+      dispatch: Boolean(($id(`usrPerm_${idx}_dispatch`) as HTMLInputElement | null)?.checked),
+      approve: Boolean(($id(`usrPerm_${idx}_approve`) as HTMLInputElement | null)?.checked),
+      reports: Boolean(($id(`usrPerm_${idx}_reports`) as HTMLInputElement | null)?.checked),
+      staff: Boolean(($id(`usrPerm_${idx}_staff`) as HTMLInputElement | null)?.checked),
+      announcement: Boolean(($id(`usrPerm_${idx}_announcement`) as HTMLInputElement | null)?.checked),
+      drive: Boolean(($id(`usrPerm_${idx}_drive`) as HTMLInputElement | null)?.checked),
+    };
+  }
   saveUserAccountsToStorage(u);
+  if (appState.currentUser && appState.currentUser.id === u.id) {
+    appState.currentUser = { ...u, permissions: getEffectivePermissions(u) };
+    await syncServerRbacSession(appState.currentUser);
+    updateOperatorUIAndPermissions();
+    dashboardHooks.renderDashboard();
+  }
   populateLoginDatalist();
-  showToast(`บันทึกข้อมูลบัญชี "${u.username}" เรียบร้อยแล้ว`, 'success');
+  recordActivityLog(
+    'system',
+    'อัปเดตสิทธิ์และบทบาทบัญชีผู้ใช้',
+    `ปรับปรุงข้อมูลบัญชี "${u.displayName}" (${u.username}) • บทบาท: ${formatRoleThai(u.role, u.driverType)}`,
+    u.id
+  );
+  showToast(`บันทึกบทบาทและสิทธิ์ของ "${u.username}" เรียบร้อยแล้ว`, 'success');
 }
 
-export function deleteUserAccountRow(idx: number): void {
+export async function deleteUserAccountRow(idx: number): Promise<void> {
+  if (!(await authorizeServerAction('users.manage'))) return;
   const u = appState.userAccounts[idx];
   if (!u || u.isSystemRoot) return;
   appState.userAccounts.splice(idx, 1);
   if (window.CloudDB) window.CloudDB.deleteUserAccount(u.id);
   renderUserAccountsTable();
   populateLoginDatalist();
+  recordActivityLog(
+    'system',
+    'ลบบัญชีผู้ใช้งาน',
+    `ลบบัญชี "${u.displayName}" (${u.username}) ออกจากระบบ`,
+    u.id
+  );
   showToast(`ลบบัญชี "${u.username}" แล้ว`, 'info');
 }
 
-export function addNewUserAccount(e: Event): void {
+export async function addNewUserAccount(e: Event): Promise<void> {
   e.preventDefault();
+  if (!(await authorizeServerAction('users.manage'))) return;
   const displayName = getVal('newUsrDisplayName').trim();
   const username = getVal('newUsrUsername').trim().toLowerCase();
   const password = getVal('newUsrPassword').trim();
-  const role = getVal('newUsrRole');
+  const role = (getVal('newUsrRole') || 'user') as UserRole;
+  const driverType = (getVal('newUsrDriverType') || (role === 'driver' ? 'main' : 'none')) as DriverType;
   if (!displayName || !username || !password) return;
 
   if (appState.userAccounts.some((u) => u.username.toLowerCase() === username)) {
     showToast('Username นี้มีอยู่ในระบบแล้ว กรุณาใช้ชื่ออื่นค่ะ', 'error');
     return;
   }
+
+  const perms: UserPermissions = {
+    dispatch: Boolean(($id('newUsrPerm_dispatch') as HTMLInputElement | null)?.checked),
+    approve: Boolean(($id('newUsrPerm_approve') as HTMLInputElement | null)?.checked),
+    reports: Boolean(($id('newUsrPerm_reports') as HTMLInputElement | null)?.checked),
+    staff: Boolean(($id('newUsrPerm_staff') as HTMLInputElement | null)?.checked),
+    announcement: Boolean(($id('newUsrPerm_announcement') as HTMLInputElement | null)?.checked),
+    drive: Boolean(($id('newUsrPerm_drive') as HTMLInputElement | null)?.checked),
+  };
 
   const createdAcc: UserAccount = {
     id: 'usr_' + Date.now(),
@@ -1341,6 +2254,9 @@ export function addNewUserAccount(e: Event): void {
     displayName,
     position: lookupStaffPosition(displayName) || 'บุคลากรศูนย์สุขภาพจิตที่ 8',
     role,
+    driverType,
+    roleCustomized: true,
+    permissions: perms,
     isSystemRoot: false,
   };
   appState.userAccounts.push(createdAcc);
@@ -1351,6 +2267,12 @@ export function addNewUserAccount(e: Event): void {
   setVal('newUsrDisplayName', '');
   setVal('newUsrUsername', '');
   setVal('newUsrPassword', '');
+  recordActivityLog(
+    'system',
+    'เพิ่มบัญชีผู้ใช้งานใหม่',
+    `สร้างบัญชี "${createdAcc.displayName}" (${createdAcc.username}) บทบาท: ${formatRoleThai(role, driverType)}`,
+    createdAcc.id
+  );
   showToast(`เพิ่มบัญชี "${username}" สำเร็จแล้ว`, 'success');
 }
 
@@ -1473,8 +2395,17 @@ export function pickBalancedRandomDriver(
   const y = !isNaN(dObj.getTime()) ? dObj.getFullYear() : appState.currentYear;
 
   const counts = getMonthlyDriverTripCounts(m, y);
-  // ยกเว้น นายปฏิพัทธ์ สอนสุภาพ จากการสุ่มอัตโนมัติ (เฉพาะกรณีสุ่ม)
-  const eligibleDrivers = LOCKED_DRIVERS.filter((d) => d.name !== 'นายปฏิพัทธ์ สอนสุภาพ');
+  // ยกเว้น พนักงานขับรถสำรอง (เช่น นายปฏิพัทธ์ สอนสุภาพ) จากการสุ่มอัตโนมัติ (เฉพาะกรณีเลือกเองได้)
+  const isReserveDriver = (driverName: string) => {
+    const matchedAcc = appState.userAccounts.find(
+      (u) => stripThaiPrefix(u.displayName) === stripThaiPrefix(driverName)
+    );
+    if (matchedAcc && (matchedAcc.driverType === 'reserve' || inferDefaultDriverType(matchedAcc) === 'reserve')) {
+      return true;
+    }
+    return stripThaiPrefix(driverName) === stripThaiPrefix('นายปฏิพัทธ์ สอนสุภาพ');
+  };
+  const eligibleDrivers = LOCKED_DRIVERS.filter((d) => !isReserveDriver(d.name));
 
   let candidatePool = eligibleDrivers;
   if (targetDateStr) {
@@ -1588,8 +2519,8 @@ export function openApprovalModal(bookingId: string): void {
     openLoginModal();
     return;
   }
-  if (!canApproveVehicles()) {
-    showToast('เฉพาะผู้มีสิทธิ์อนุญาต/แอดมินยานพาหนะเท่านั้นที่สามารถกดอนุมัติและจัดรถได้ค่ะ', 'error');
+  if (!canDispatchVehicles() && !canApproveVehicles()) {
+    showToast('เฉพาะหัวหน้างาน ผู้มีสิทธิ์จัดรถ หรือผู้อนุมัติเท่านั้นที่สามารถดำเนินการขั้นตอนนี้ได้ค่ะ', 'error');
     return;
   }
 
@@ -1597,13 +2528,14 @@ export function openApprovalModal(bookingId: string): void {
   if (!b) return;
 
   setVal('appModalBookingId', b.id);
+  const statusMeta = getBookingStatusMeta(b.status);
   const summaryEl = $id('appModalSummaryBox');
   if (summaryEl) {
     summaryEl.innerHTML = `
       <div class="flex items-center justify-between border-b border-slate-200 pb-1.5">
         <span class="font-heading font-bold text-slate-800">ผู้ขอใช้รถ: ${escapeHtmlAttr(b.requester)}</span>
-        <span class="px-2 py-0.5 rounded-full text-[11px] font-bold ${b.status === 'approved' ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-800'}">
-          ${b.status === 'approved' ? 'อนุมัติแล้ว' : 'รออนุมัติ'}
+        <span class="px-2 py-0.5 rounded-full text-[11px] font-bold ${statusMeta.badgeClass}">
+          ${escapeHtmlAttr(statusMeta.label)}
         </span>
       </div>
       <div><strong>สถานที่ไปราชการ:</strong> ${escapeHtmlAttr(b.location)}</div>
@@ -1618,7 +2550,7 @@ export function openApprovalModal(bookingId: string): void {
   if (drvSelect) {
     drvSelect.innerHTML = LOCKED_DRIVERS.map(
       (d, i) =>
-        `<option value="${escapeHtmlAttr(d.name)}">${i + 1}. ${escapeHtmlAttr(d.name)}${d.name === 'นายปฏิพัทธ์ สอนสุภาพ' ? ' (เลือกเองได้ / ไม่ร่วมสุ่ม)' : ''}</option>`
+        `<option value="${escapeHtmlAttr(d.name)}">${i + 1}. ${escapeHtmlAttr(d.name)}${d.name === 'นายปฏิพัทธ์ สอนสุภาพ' ? ' (พขร. สำรอง • ไม่ร่วมสุ่ม)' : ''}</option>`
     ).join('');
     drvSelect.value = b.driver || LOCKED_DRIVERS[0].name;
   }
@@ -1634,7 +2566,7 @@ export function openApprovalModal(bookingId: string): void {
       <div class="bg-white border border-indigo-100 rounded-xl p-2 text-center">
         <div class="font-semibold text-slate-700 truncate">${escapeHtmlAttr(d.name.replace(/^นาย/, ''))}</div>
         <div class="font-heading font-bold text-indigo-700 text-sm">${counts[d.name] || 0} รอบ</div>
-        <div class="text-[10px] text-slate-400">${d.name === 'นายปฏิพัทธ์ สอนสุภาพ' ? 'ยกเว้นสุ่ม' : 'ร่วมเฉลี่ยรอบ'}</div>
+        <div class="text-[10px] text-slate-400">${d.name === 'นายปฏิพัทธ์ สอนสุภาพ' ? 'พขร. สำรอง (ยกเว้นสุ่ม)' : 'พขร. หลัก (ร่วมสุ่ม)'}</div>
       </div>
     `
     ).join('');
@@ -1656,6 +2588,19 @@ export function openApprovalModal(bookingId: string): void {
   }
   const actingChk = $id('appModalActingChk') as HTMLInputElement | null;
   if (actingChk) actingChk.checked = Boolean(b.actingDirector);
+  setVal('appModalRejectionReason', b.rejectionReason || '');
+
+  const canDisp = canDispatchVehicles();
+  const canApp = canApproveVehicles();
+  const forwardBtn = $id('appModalForwardDirectorBtn');
+  const approveBtn = $id('appModalApproveNowBtn');
+  const rejectBtn = $id('appModalRejectBtn');
+  const rejectWrap = $id('appModalRejectionReasonWrap');
+  if (forwardBtn) forwardBtn.classList.toggle('hidden', !canDisp);
+  if (approveBtn) approveBtn.classList.toggle('hidden', !canApp);
+  if (rejectBtn) rejectBtn.classList.toggle('hidden', !canApp);
+  if (rejectWrap) rejectWrap.classList.toggle('hidden', !canApp);
+
   toggleAppModalActingVisibility();
   checkApprovalModalLiveConflict(true);
 
@@ -1677,7 +2622,7 @@ export function runBalancedDriverRandomizerInModal(): void {
     resBanner.innerHTML = `
       <i class="fa-solid fa-wand-magic-sparkles text-indigo-600"></i>
       ระบบสุ่มและเฉลี่ยรอบขับให้ <strong>${escapeHtmlAttr(res.driverName)}</strong>
-      (สถิติเดือนนี้: นายธีราวัฒน์ ${res.counts['นายธีราวัฒน์ อาสนะ'] || 0} รอบ, นายอัศวเทวินทร์ ${res.counts['นายอัศวเทวินทร์ ไพบูลย์'] || 0} รอบ • ยกเว้น นายปฏิพัทธ์ สอนสุภาพ)
+      (สถิติเดือนนี้: นายธีราวัฒน์ ${res.counts['นายธีราวัฒน์ อาสนะ'] || 0} รอบ, นายอัศวเทวินทร์ ${res.counts['นายอัศวเทวินทร์ ไพบูลย์'] || 0} รอบ • ยกเว้น พขร. สำรอง)
     `;
   }
 }
@@ -1695,7 +2640,56 @@ export function toggleAppModalActingVisibility(): void {
   }
 }
 
-export function confirmApproveAndDispatch(): void {
+export async function confirmDispatchToDirector(): Promise<void> {
+  if (!(await authorizeServerAction('booking.dispatch'))) return;
+  const id = getVal('appModalBookingId');
+  const b = appState.bookings.find((item) => item.id === id);
+  if (!b) return;
+
+  const conflicts = checkApprovalModalLiveConflict();
+  const confirmChk = $id('appModalConfirmDuplicateChk') as HTMLInputElement | null;
+  if (conflicts.length > 0 && (!confirmChk || !confirmChk.checked)) {
+    playNotificationChime();
+    showToast(
+      'แจ้งเตือนผู้จัดรถ: พบรถหรือคนขับซ้ำในวันและเวลานี้ กรุณาเปลี่ยนรถ/คนขับ หรือติ๊กยืนยันที่จะให้ซ้ำด้านบนค่ะ',
+      'error'
+    );
+    return;
+  }
+
+  b.vehicle = getVal('appModalVehicleSelect');
+  b.driver = getVal('appModalDriverSelect');
+  b.approvedBy = getVal('appModalOfficialSelect');
+  const actingChk = $id('appModalActingChk') as HTMLInputElement | null;
+  b.actingDirector = Boolean(actingChk && actingChk.checked);
+  b.status = 'pending_director';
+  b.dispatchedBy = appState.currentUser?.displayName || '';
+  b.dispatchedAt = new Date().toISOString();
+  b.rejectionReason = '';
+
+  if (conflicts.length > 0) {
+    b.isConflictConfirmed = true;
+    b.conflictNote = buildConflictSummaryText(conflicts);
+  } else {
+    b.isConflictConfirmed = false;
+    b.conflictNote = '';
+  }
+
+  persistBookings(b);
+  closeModal('approvalDispatchModal');
+  dashboardHooks.renderDashboard();
+  playNotificationChime();
+  recordActivityLog(
+    'approval',
+    'จัดรถและส่งเรื่องรอ ผอ. อนุมัติ',
+    `จัดรถ ${b.vehicle} • พขร. ${b.driver} ให้คำขอ "${b.location}" ของ ${b.requester}`,
+    b.id
+  );
+  showToast(`จัดรถและส่งเรื่อง "${b.requester}" รอ ผอ. อนุมัติเรียบร้อยแล้ว`, 'success');
+}
+
+export async function confirmApproveAndDispatch(): Promise<void> {
+  if (!(await authorizeServerAction('booking.approve'))) return;
   const id = getVal('appModalBookingId');
   const b = appState.bookings.find((item) => item.id === id);
   if (!b) return;
@@ -1717,7 +2711,10 @@ export function confirmApproveAndDispatch(): void {
   const actingChk = $id('appModalActingChk') as HTMLInputElement | null;
   b.actingDirector = Boolean(actingChk && actingChk.checked);
   b.status = 'approved';
+  b.dispatchedBy = b.dispatchedBy || appState.currentUser?.displayName || '';
+  b.dispatchedAt = b.dispatchedAt || new Date().toISOString();
   b.approvedAt = new Date().toISOString();
+  b.rejectionReason = '';
 
   if (conflicts.length > 0) {
     b.isConflictConfirmed = true;
@@ -1731,11 +2728,18 @@ export function confirmApproveAndDispatch(): void {
   closeModal('approvalDispatchModal');
   dashboardHooks.renderDashboard();
   playNotificationChime();
+  recordActivityLog(
+    'approval',
+    'อนุมัติและจัดรถยนต์ราชการ',
+    `อนุมัติคำขอ "${b.location}" (${formatThaiDateShort(b.startDate)}) ของ ${b.requester} • รถ ${b.vehicle} • พขร. ${b.driver}`,
+    b.id
+  );
   showToast(`อนุมัติและจัดรถให้ "${b.requester}" เรียบร้อยแล้ว`, 'success');
   triggerBookingTelegramNotification(b, b.isConflictConfirmed ? 'conflict_confirmed' : 'approve');
 }
 
-export function rejectBookingFromModal(): void {
+export async function rejectBookingFromModal(): Promise<void> {
+  if (!(await authorizeServerAction('booking.reject'))) return;
   const id = getVal('appModalBookingId');
   const b = appState.bookings.find((item) => item.id === id);
   if (!b) return;
@@ -1744,16 +2748,23 @@ export function rejectBookingFromModal(): void {
   b.isConflictConfirmed = false;
   b.conflictNote = '';
   b.approvedBy = getVal('appModalOfficialSelect');
+  b.rejectionReason = getVal('appModalRejectionReason').trim();
   persistBookings(b);
   closeModal('approvalDispatchModal');
   dashboardHooks.renderDashboard();
+  recordActivityLog(
+    'approval',
+    'ไม่อนุมัติคำขอใช้รถ',
+    `ไม่อนุมัติคำขอ "${b.location}" ของ ${b.requester}${b.rejectionReason ? ` (เหตุผล: ${b.rejectionReason})` : ''}`,
+    b.id
+  );
   showToast(`บันทึกสถานะ "ไม่อนุมัติคำขอ" ของ ${b.requester} เรียบร้อยแล้ว`, 'info');
 }
 
 export function openFirstPendingApproval(): void {
-  const firstPending = appState.bookings.find((b) => b.status === 'pending');
+  const firstPending = appState.bookings.find((b) => b.status === 'pending' || b.status === 'pending_director');
   if (!firstPending) {
-    showToast('ไม่มีรายการขอใช้รถที่รออนุมัติในขณะนี้', 'info');
+    showToast('ไม่มีรายการขอใช้รถที่รอจัดรถหรือรอ ผอ. อนุมัติในขณะนี้', 'info');
     return;
   }
   openApprovalModal(firstPending.id);
@@ -1767,44 +2778,83 @@ export function toggleNotificationDrawer(forceState?: boolean): void {
     panel.classList.add('hidden');
     return;
   }
-  if (!isLoggedIn()) {
+  if (!isLoggedIn() || !appState.currentUser) {
     showToast('กรุณาเข้าสู่ระบบก่อนดูการแจ้งเตือนคำขอใช้รถค่ะ', 'warning');
     openLoginModal();
     return;
   }
 
   const listEl = $id('notifDropdownList');
-  const pendingList = appState.bookings
-    .filter((b) => b.status === 'pending')
-    .sort((a, b) => new Date(a.createdAt || a.startDate).getTime() - new Date(b.createdAt || b.startDate).getTime());
-
   if (listEl) {
-    if (pendingList.length === 0) {
-      listEl.innerHTML = `
-        <div class="p-5 text-center text-slate-400">
-          <i class="fa-regular fa-bell-slash text-xl mb-1 block"></i>
-          ไม่มีรายการขอใช้รถที่รออนุมัติในขณะนี้
-        </div>
-      `;
-    } else {
-      listEl.innerHTML = pendingList
-        .map(
-          (b) => `
-        <div onclick="toggleNotificationDrawer(false); openApprovalModal('${escapeHtmlAttr(b.id)}');"
-          class="p-3 hover:bg-amber-50/70 cursor-pointer transition space-y-1">
-          <div class="flex items-center justify-between gap-2">
-            <span class="font-heading font-bold text-slate-800 truncate">${escapeHtmlAttr(b.location)}</span>
-            <span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-bold shrink-0">รออนุมัติ</span>
-          </div>
-          <div class="text-slate-600 truncate">${escapeHtmlAttr(b.purpose)}</div>
-          <div class="text-[11px] text-slate-500 flex items-center justify-between">
-            <span>ผู้ขอ: ${escapeHtmlAttr(b.requester)}</span>
-            <span>${formatThaiDateShort(b.startDate)}</span>
-          </div>
-        </div>
-      `
+    if (isDriverRole() && !canDispatchVehicles() && !canApproveVehicles()) {
+      const driverJobs = appState.bookings
+        .filter(
+          (b) =>
+            b.status === 'approved' &&
+            stripThaiPrefix(b.driver) === stripThaiPrefix(appState.currentUser!.displayName)
         )
-        .join('');
+        .sort((a, b) => (a.startDate || '').localeCompare(b.startDate || ''));
+
+      if (driverJobs.length === 0) {
+        listEl.innerHTML = `
+          <div class="p-5 text-center text-slate-400">
+            <i class="fa-regular fa-bell-slash text-xl mb-1 block"></i>
+            ยังไม่มีทริปที่ได้รับมอบหมายในขณะนี้
+          </div>
+        `;
+      } else {
+        listEl.innerHTML = driverJobs
+          .map(
+            (b) => `
+          <div onclick="toggleNotificationDrawer(false); openMyJobsModal();"
+            class="p-3 hover:bg-teal-50/70 cursor-pointer transition space-y-1">
+            <div class="flex items-center justify-between gap-2">
+              <span class="font-heading font-bold text-slate-800 truncate">${escapeHtmlAttr(b.location)}</span>
+              <span class="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold shrink-0">พร้อมออกเดินทาง</span>
+            </div>
+            <div class="text-slate-600 truncate">${escapeHtmlAttr(b.vehicle)}</div>
+            <div class="text-[11px] text-slate-500 flex items-center justify-between">
+              <span>ผู้ขอ: ${escapeHtmlAttr(b.requester)}</span>
+              <span>${formatThaiDateShort(b.startDate)}</span>
+            </div>
+          </div>
+        `
+          )
+          .join('');
+      }
+    } else {
+      const pendingList = appState.bookings
+        .filter((b) => b.status === 'pending' || b.status === 'pending_director')
+        .sort((a, b) => new Date(a.createdAt || a.startDate).getTime() - new Date(b.createdAt || b.startDate).getTime());
+
+      if (pendingList.length === 0) {
+        listEl.innerHTML = `
+          <div class="p-5 text-center text-slate-400">
+            <i class="fa-regular fa-bell-slash text-xl mb-1 block"></i>
+            ไม่มีรายการขอใช้รถที่รอดำเนินการในขณะนี้
+          </div>
+        `;
+      } else {
+        listEl.innerHTML = pendingList
+          .map((b) => {
+            const meta = getBookingStatusMeta(b.status);
+            return `
+          <div onclick="toggleNotificationDrawer(false); openApprovalModal('${escapeHtmlAttr(b.id)}');"
+            class="p-3 hover:bg-amber-50/70 cursor-pointer transition space-y-1">
+            <div class="flex items-center justify-between gap-2">
+              <span class="font-heading font-bold text-slate-800 truncate">${escapeHtmlAttr(b.location)}</span>
+              <span class="px-1.5 py-0.5 rounded text-[10px] font-bold shrink-0 ${meta.badgeClass}">${escapeHtmlAttr(meta.label)}</span>
+            </div>
+            <div class="text-slate-600 truncate">${escapeHtmlAttr(b.purpose)}</div>
+            <div class="text-[11px] text-slate-500 flex items-center justify-between">
+              <span>ผู้ขอ: ${escapeHtmlAttr(b.requester)}</span>
+              <span>${formatThaiDateShort(b.startDate)}</span>
+            </div>
+          </div>
+        `;
+          })
+          .join('');
+      }
     }
   }
   panel.classList.remove('hidden');
@@ -1886,12 +2936,12 @@ export function acknowledgeAnnouncementPopup(): void {
 
 export function openEditAnnouncementModal(): void {
   if (!isLoggedIn()) {
-    showToast('กรุณาเข้าสู่ระบบด้วยบัญชีแอดมินหรือผู้ดูแลระบบก่อนแก้ไขประกาศค่ะ', 'warning');
+    showToast('กรุณาเข้าสู่ระบบก่อนแก้ไขประกาศค่ะ', 'warning');
     openLoginModal();
     return;
   }
-  if (!isVehicleAdmin()) {
-    showToast('เฉพาะระดับแอดมินหรือผู้ดูแลระบบเท่านั้นที่สามารถแก้ไขประกาศได้ค่ะ', 'error');
+  if (!canEditAnnouncement()) {
+    showToast('เฉพาะ Super Admin, หัวหน้างาน หรือผู้ได้รับสิทธิ์แก้ไขประกาศเท่านั้นค่ะ', 'error');
     return;
   }
   const ann = appState.announcement;
@@ -2028,12 +3078,12 @@ export function removeAnnouncementImage(): void {
 export async function saveAnnouncement(e: Event): Promise<void> {
   e.preventDefault();
   if (!isLoggedIn()) {
-    showToast('กรุณาเข้าสู่ระบบด้วยบัญชีแอดมินหรือผู้ดูแลระบบก่อนบันทึกประกาศค่ะ', 'warning');
+    showToast('กรุณาเข้าสู่ระบบก่อนบันทึกประกาศค่ะ', 'warning');
     openLoginModal();
     return;
   }
-  if (!isVehicleAdmin()) {
-    showToast('เฉพาะระดับแอดมินหรือผู้ดูแลระบบเท่านั้นที่สามารถแก้ไขประกาศได้ค่ะ', 'error');
+  if (!canEditAnnouncement() || !(await authorizeServerAction('announcement.edit'))) {
+    showToast('เฉพาะผู้ได้รับสิทธิ์แก้ไขประกาศเท่านั้นค่ะ', 'error');
     return;
   }
   const submitBtn = $id('saveAnnSubmitBtn') as HTMLButtonElement | null;
@@ -2067,6 +3117,11 @@ export async function saveAnnouncement(e: Event): Promise<void> {
     }
 
     closeModal('editAnnouncementModal');
+    recordActivityLog(
+      'system',
+      'อัปเดตประกาศงานยานพาหนะ',
+      `เผยแพร่ประกาศ: "${updatedAnn.title || 'ประกาศงานยานพาหนะ'}"`
+    );
     showToast('บันทึกประกาศและรูปภาพลงระบบออนไลน์เรียบร้อยแล้ว', 'success');
   } catch (err: any) {
     console.error('saveAnnouncement failed:', err);
@@ -2092,6 +3147,10 @@ export function openTelegramSettingsModal(): void {
   if (!isLoggedIn()) {
     showToast('กรุณาเข้าสู่ระบบก่อนตั้งค่าการแจ้งเตือน Telegram ค่ะ', 'warning');
     openLoginModal();
+    return;
+  }
+  if (!canManageTelegram()) {
+    showToast('เฉพาะ Super Admin เท่านั้นที่สามารถเข้าถึงการตั้งค่า Telegram Bot (Bot Token) ได้ค่ะ', 'error');
     return;
   }
   const tg = appState.telegram;
@@ -2157,6 +3216,10 @@ export async function saveTelegramSettings(e: Event): Promise<void> {
     openLoginModal();
     return;
   }
+  if (!canManageTelegram() || !(await authorizeServerAction('telegram.manage'))) {
+    showToast('เฉพาะ Super Admin เท่านั้นที่สามารถบันทึกการตั้งค่า Telegram Bot ได้ค่ะ', 'error');
+    return;
+  }
   const enChk = $id('tgEnabledChk') as HTMLInputElement | null;
   const reqChk = $id('tgNotifyOnRequestChk') as HTMLInputElement | null;
   const appChk = $id('tgNotifyOnApproveChk') as HTMLInputElement | null;
@@ -2173,6 +3236,11 @@ export async function saveTelegramSettings(e: Event): Promise<void> {
     await window.CloudDB.saveTelegram(tgPayload);
   }
   closeModal('telegramSettingsModal');
+  recordActivityLog(
+    'system',
+    'อัปเดตการตั้งค่าแจ้งเตือน Telegram',
+    `สถานะแจ้งเตือน: ${tgPayload.enabled ? 'เปิดใช้งาน' : 'ปิดใช้งาน'}`
+  );
   showToast('บันทึกการตั้งค่าแจ้งเตือน Telegram เรียบร้อยแล้ว', 'success');
 }
 

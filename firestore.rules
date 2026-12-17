@@ -73,8 +73,10 @@ service cloud.firestore {
         data.keys().hasOnly([
           'orgCode', 'id', 'requester', 'position', 'location', 'purpose', 'passengers',
           'startDate', 'startTime', 'endDate', 'endTime', 'phone', 'vehicle', 'driver',
-          'status', 'distance', 'fuelCost', 'hotel', 'approvedBy', 'actingDirector',
-          'approvedAt', 'isConflictConfirmed', 'conflictNote', 'createdAt',
+          'status', 'distance', 'fuelCost', 'hotel',
+          'dispatchedBy', 'dispatchedAt', 'approvedBy', 'actingDirector', 'approvedAt',
+          'closedBy', 'closedAt', 'rejectionReason',
+          'isConflictConfirmed', 'conflictNote', 'createdAt',
           'updatedByUid', 'updatedAt'
         ]) &&
         isOrgData(data) &&
@@ -91,13 +93,18 @@ service cloud.firestore {
         isOptString(data, 'phone', 64) &&
         data.vehicle is string && data.vehicle.size() <= 200 &&
         data.driver is string && data.driver.size() <= 200 &&
-        data.status in ['pending', 'approved', 'completed', 'rejected'] &&
+        data.status in ['pending', 'pending_director', 'approved', 'completed', 'rejected'] &&
         data.distance is number && data.distance >= 0 && data.distance <= 500000 &&
         data.fuelCost is number && data.fuelCost >= 0 && data.fuelCost <= 5000000 &&
         isOptString(data, 'hotel', 500) &&
+        isOptString(data, 'dispatchedBy', 200) &&
+        isOptString(data, 'dispatchedAt', 64) &&
         isOptString(data, 'approvedBy', 200) &&
         (!('actingDirector' in data) || data.actingDirector is bool) &&
         isOptString(data, 'approvedAt', 64) &&
+        isOptString(data, 'closedBy', 200) &&
+        isOptString(data, 'closedAt', 64) &&
+        isOptString(data, 'rejectionReason', 1000) &&
         (!('isConflictConfirmed' in data) || data.isConflictConfirmed is bool) &&
         isOptString(data, 'conflictNote', 1000) &&
         data.createdAt is string && data.createdAt.size() <= 64 &&
@@ -115,8 +122,10 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly([
             'requester', 'position', 'location', 'purpose', 'passengers',
             'startDate', 'startTime', 'endDate', 'endTime', 'phone', 'vehicle', 'driver',
-            'status', 'distance', 'fuelCost', 'hotel', 'approvedBy', 'actingDirector',
-            'approvedAt', 'isConflictConfirmed', 'conflictNote', 'updatedByUid', 'updatedAt'
+            'status', 'distance', 'fuelCost', 'hotel',
+            'dispatchedBy', 'dispatchedAt', 'approvedBy', 'actingDirector', 'approvedAt',
+            'closedBy', 'closedAt', 'rejectionReason',
+            'isConflictConfirmed', 'conflictNote', 'updatedByUid', 'updatedAt'
           ])
         );
       allow delete: if isSignedIn() && isValidId(bookingId) && isOrgData(existing());
@@ -309,7 +318,18 @@ service cloud.firestore {
       allow delete: if isSignedIn() && isValidId(staffId) && isOrgData(existing());
     }
 
-    // Staff Accounts (internal departmental login switcher)
+    // Staff Accounts (internal departmental login switcher & per-user RBAC permissions)
+    function isValidUserPermissionsMap(perms) {
+      return perms is map &&
+        perms.keys().hasOnly(['dispatch', 'approve', 'reports', 'staff', 'announcement', 'drive']) &&
+        (!('dispatch' in perms) || perms.dispatch is bool) &&
+        (!('approve' in perms) || perms.approve is bool) &&
+        (!('reports' in perms) || perms.reports is bool) &&
+        (!('staff' in perms) || perms.staff is bool) &&
+        (!('announcement' in perms) || perms.announcement is bool) &&
+        (!('drive' in perms) || perms.drive is bool);
+    }
+
     function isValidStaffAccount(data) {
       return data.keys().hasAll([
           'orgCode', 'id', 'username', 'password', 'displayName',
@@ -317,7 +337,8 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'orgCode', 'id', 'username', 'password', 'displayName',
-          'position', 'role', 'isSystemRoot', 'updatedByUid', 'updatedAt'
+          'position', 'role', 'driverType', 'roleCustomized', 'permissions',
+          'isSystemRoot', 'updatedByUid', 'updatedAt'
         ]) &&
         isOrgData(data) &&
         isValidId(data.id) &&
@@ -325,7 +346,10 @@ service cloud.firestore {
         data.password is string && data.password.size() >= 1 && data.password.size() <= 128 &&
         data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 200 &&
         data.position is string && data.position.size() <= 200 &&
-        data.role in ['super_admin', 'vehicle_admin', 'user'] &&
+        data.role in ['super_admin', 'vehicle_admin', 'driver', 'user'] &&
+        (!('driverType' in data) || data.driverType in ['main', 'reserve', 'none']) &&
+        (!('roleCustomized' in data) || data.roleCustomized is bool) &&
+        (!('permissions' in data) || isValidUserPermissionsMap(data.permissions)) &&
         data.isSystemRoot is bool &&
         data.updatedByUid == request.auth.uid &&
         data.updatedAt == request.time;
@@ -339,7 +363,8 @@ service cloud.firestore {
         incoming().id == existing().id && incoming().orgCode == existing().orgCode && (
           isAdmin() ||
           (existing().isSystemRoot == false && incoming().diff(existing()).affectedKeys().hasOnly([
-            'username', 'password', 'displayName', 'position', 'role', 'updatedByUid', 'updatedAt'
+            'username', 'password', 'displayName', 'position', 'role',
+            'driverType', 'roleCustomized', 'permissions', 'updatedByUid', 'updatedAt'
           ])) ||
           (existing().isSystemRoot == true && incoming().diff(existing()).affectedKeys().hasOnly([
             'password', 'updatedByUid', 'updatedAt'
@@ -423,6 +448,36 @@ service cloud.firestore {
           ])
         );
       allow delete: if isAdmin() && isValidId(configId);
+    }
+
+    // Activity Logs (audit trail for homepage notifications)
+    function isValidActivityLog(data) {
+      return data.keys().hasAll([
+          'orgCode', 'id', 'actorName', 'actorRole', 'category',
+          'actionLabel', 'detail', 'createdAt', 'updatedByUid', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'orgCode', 'id', 'actorName', 'actorRole', 'category',
+          'actionLabel', 'detail', 'targetId', 'createdAt', 'updatedByUid', 'updatedAt'
+        ]) &&
+        isOrgData(data) &&
+        isValidId(data.id) &&
+        data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 200 &&
+        data.actorRole is string && data.actorRole.size() >= 1 && data.actorRole.size() <= 50 &&
+        data.category in ['booking', 'approval', 'driver', 'system'] &&
+        data.actionLabel is string && data.actionLabel.size() >= 1 && data.actionLabel.size() <= 200 &&
+        data.detail is string && data.detail.size() <= 1000 &&
+        isOptString(data, 'targetId', 128) &&
+        data.createdAt is string && data.createdAt.size() <= 64 &&
+        data.updatedByUid == request.auth.uid &&
+        data.updatedAt == request.time;
+    }
+
+    match /activityLogs/{logId} {
+      allow get: if isSignedIn() && isValidId(logId) && (resource == null || isOrgData(existing()));
+      allow list: if isSignedIn() && isOrgData(existing());
+      allow create: if isSignedIn() && isValidId(logId) && isValidActivityLog(incoming()) && incoming().id == logId;
+      allow update, delete: if isAdmin() && isValidId(logId);
     }
   }
 }

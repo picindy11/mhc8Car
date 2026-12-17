@@ -12,9 +12,19 @@ import {
 import {
   $id,
   appState,
+  authorizeServerAction,
   buildConflictSummaryText,
+  canAccessAllReports,
+  canAccessForm3,
+  canAccessLogbookAndForm4,
+  canApproveVehicles,
+  canCloseDriverTrip,
   canDeleteBookingRecord,
+  canDispatchVehicles,
   canEditBookingRecord,
+  canManageStaffDirectory,
+  canManageUsers,
+  canViewFleetStatistics,
   closeModal,
   dashboardHooks,
   escapeHtmlAttr,
@@ -22,19 +32,25 @@ import {
   formatThaiDateFull,
   formatThaiDateShort,
   formatTimeThai,
+  getBookingStatusMeta,
   getVal,
+  isDriverRole,
   isLoggedIn,
   isVehicleAdmin,
+  isVehicleSupervisor,
   lookupStaffPosition,
   openLoginModal,
   openModal,
   persistBookings,
   playNotificationChime,
+  recordActivityLog,
+  renderActivityAuditFeed,
   saveUserAccountsToStorage,
   setText,
   setVal,
   showToast,
   stripThaiPrefix,
+  switchDashboardRoom,
   triggerBookingTelegramNotification,
   updateOperatorUIAndPermissions,
 } from './coreAndAuth';
@@ -356,12 +372,14 @@ export function transferFuelToBookingForm(): void {
   setVal('reqFuelCostInput', String(calc.totalCost));
 
   const vehSel = getVal('fuelVehicleSelect');
-  if (vehSel === 'van' && isVehicleAdmin()) {
+  const canManageFleet = isVehicleSupervisor() || canDispatchVehicles();
+  if (vehSel === 'van' && canManageFleet) {
     setVal('reqVehicleInput', LOCKED_VEHICLES[0].name);
-  } else if (vehSel === 'pickup' && isVehicleAdmin()) {
+  } else if (vehSel === 'pickup' && canManageFleet) {
     setVal('reqVehicleInput', LOCKED_VEHICLES[1].name);
   }
 
+  switchDashboardRoom('booking', true);
   const formCard = $id('bookingFormCard');
   if (formCard) formCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
   showToast(
@@ -659,8 +677,21 @@ export function renderDashboard(): void {
   const m = appState.currentMonth;
   const y = appState.currentYear;
   const thaiYear = y + 543;
-  setText('dashboardMonthLabel', `${THAI_MONTHS[m]} พ.ศ. ${thaiYear}`);
-  setText('fsCalendarMonthLabel', `${THAI_MONTHS[m]} พ.ศ. ${thaiYear}`);
+  const monthYearText = `${THAI_MONTHS[m]} พ.ศ. ${thaiYear}`;
+  setText('dashboardMonthLabel', monthYearText);
+  setText('homeCalendarMonthLabel', monthYearText);
+  setText('queueMonthLabel', monthYearText);
+  setText('fsCalendarMonthLabel', monthYearText);
+
+  const showStats = canViewFleetStatistics();
+  const navRoomStatsBtn = $id('navRoomStatsBtn');
+  if (navRoomStatsBtn) navRoomStatsBtn.classList.toggle('hidden', !showStats);
+  if (!showStats) {
+    $id('roomStats')?.classList.add('hidden');
+    if (appState.activeRoom === 'stats') {
+      switchDashboardRoom('home');
+    }
+  }
 
   const monthBookings = appState.bookings
     .filter((b) => bookingTouchesMonth(b, m, y))
@@ -670,22 +701,43 @@ export function renderDashboard(): void {
   const totalTrips = activeBookings.length;
   const totalKm = activeBookings.reduce((sum, b) => sum + (Number(b.distance) || 0), 0);
   const totalFuelCost = activeBookings.reduce((sum, b) => sum + (Number(b.fuelCost) || 0), 0);
-  const pendingCount = appState.bookings.filter((b) => b.status === 'pending').length;
+  const pendingCount = appState.bookings.filter((b) => b.status === 'pending' || b.status === 'pending_director').length;
 
   setText('kpiTotalTrips', totalTrips.toLocaleString());
   setText('kpiTotalKm', totalKm.toLocaleString());
   setText('kpiTotalFuelCost', totalFuelCost.toLocaleString());
   setText('kpiPendingTrips', pendingCount.toLocaleString());
 
+  const canReviewPending = canDispatchVehicles() || canApproveVehicles();
+  const driverActiveJobsCount =
+    appState.currentUser && (isDriverRole() || canAccessLogbookAndForm4()) && !canReviewPending
+      ? appState.bookings.filter(
+          (b) =>
+            b.status === 'approved' &&
+            stripThaiPrefix(b.driver) === stripThaiPrefix(appState.currentUser!.displayName)
+        ).length
+      : 0;
+  const notifCount = canReviewPending ? pendingCount : driverActiveJobsCount;
+
   const notifBadge = $id('notifBadgeCount');
   if (notifBadge) {
-    notifBadge.textContent = String(pendingCount);
-    notifBadge.classList.toggle('hidden', pendingCount === 0);
+    notifBadge.textContent = String(notifCount);
+    notifBadge.classList.toggle('hidden', notifCount === 0);
+  }
+  const navMyJobsBadge = $id('navMyJobsBadge');
+  if (navMyJobsBadge && appState.currentUser) {
+    const myDriverTrips = appState.bookings.filter(
+      (b) =>
+        b.status === 'approved' &&
+        stripThaiPrefix(b.driver) === stripThaiPrefix(appState.currentUser!.displayName)
+    ).length;
+    navMyJobsBadge.textContent = String(myDriverTrips);
+    navMyJobsBadge.classList.toggle('hidden', myDriverTrips === 0 || (!isDriverRole() && !canAccessLogbookAndForm4()));
   }
   const banner = $id('pendingApprovalBanner');
   if (banner) {
-    banner.classList.toggle('hidden', pendingCount === 0);
-    setText('pendingApprovalBannerText', `มีรายการขอใช้รถรออนุมัติและจัดรถ ${pendingCount} รายการ`);
+    banner.classList.toggle('hidden', !canReviewPending || pendingCount === 0);
+    setText('pendingApprovalBannerText', `มีรายการขอใช้รถรอจัดรถ / รอ ผอ. อนุมัติ ${pendingCount} รายการ`);
   }
 
   const drvStatsEl = $id('driverStatsList');
@@ -740,6 +792,8 @@ export function renderDashboard(): void {
 
   renderCalendarGrid();
   renderQueueTable(monthBookings);
+  renderActivityAuditFeed();
+  dashboardHooks.refreshDriverAdvisoryTrips();
 }
 
 export function buildCalendarCellsHtml(isFullscreen = false): string {
@@ -852,12 +906,8 @@ export function handleCalendarDayClick(isoDate: string): void {
   if (bodyEl) {
     bodyEl.innerHTML = dayTrips
       .map((b, idx) => {
-        const statusBadge =
-          b.status === 'approved'
-            ? '<span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[11px] font-bold">อนุมัติแล้ว</span>'
-            : b.status === 'completed'
-              ? '<span class="px-2 py-0.5 rounded-full bg-blue-100 text-blue-800 text-[11px] font-bold">เสร็จสิ้นภารกิจ</span>'
-              : '<span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[11px] font-bold">รออนุมัติ</span>';
+        const statusMeta = getBookingStatusMeta(b.status);
+        const statusBadge = `<span class="px-2 py-0.5 rounded-full text-[11px] font-bold ${statusMeta.badgeClass}">${escapeHtmlAttr(statusMeta.label)}</span>`;
         const liveConflicts = findBookingScheduleConflicts(b, b.id);
         const hasDuplicateAlert = liveConflicts.length > 0;
         const dupMsg =
@@ -903,7 +953,10 @@ export function handleCalendarDayClick(isoDate: string): void {
       appState.selectedDateFilter = isoDate;
       closeModal('calendarDayDetailModal');
       closeModal('fullscreenCalendarModal');
+      switchDashboardRoom('booking');
       renderDashboard();
+      const queueCard = $id('queueTableCard');
+      if (queueCard) setTimeout(() => queueCard.scrollIntoView({ behavior: 'smooth', block: 'start' }), 120);
     };
   }
 
@@ -948,17 +1001,23 @@ export function renderQueueTable(monthBookings: BookingRecord[]): void {
         ? 'bg-orange-50 border-orange-200 text-orange-900'
         : 'bg-emerald-50 border-emerald-200 text-emerald-900';
 
-      const statusHtml =
-        b.status === 'approved'
-          ? '<span class="px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 text-xs font-bold">อนุมัติแล้ว</span>'
-          : b.status === 'completed'
-            ? '<span class="px-2.5 py-1 rounded-full bg-blue-100 text-blue-800 text-xs font-bold">เสร็จสิ้นภารกิจ</span>'
-            : b.status === 'rejected'
-              ? '<span class="px-2.5 py-1 rounded-full bg-rose-100 text-rose-700 text-xs font-bold">ไม่อนุมัติ</span>'
-              : '<span class="px-2.5 py-1 rounded-full bg-amber-100 text-amber-800 text-xs font-bold">รออนุมัติ</span>';
+      const statusMeta = getBookingStatusMeta(b.status);
+      const statusHtml = `
+        <span class="px-2.5 py-1 rounded-full text-xs font-bold inline-block ${statusMeta.badgeClass}">${escapeHtmlAttr(statusMeta.label)}</span>
+        ${b.status === 'rejected' && b.rejectionReason ? `<div class="text-[10px] text-rose-600 mt-1 max-w-[140px] mx-auto leading-tight">${escapeHtmlAttr(b.rejectionReason)}</div>` : ''}
+      `;
 
+      const canApproveOrDispatch = canDispatchVehicles() || canApproveVehicles();
+      const canLogMileage = canCloseDriverTrip(b);
+      const canPrintForm3 = canAccessForm3(b);
+      const canOpenForm4Row =
+        canAccessLogbookAndForm4() &&
+        (isVehicleSupervisor() ||
+          canAccessAllReports() ||
+          (appState.currentUser && stripThaiPrefix(b.driver) === stripThaiPrefix(appState.currentUser.displayName)));
       const canEdit = canEditBookingRecord(b);
       const canDelete = canDeleteBookingRecord(b);
+      const hasAnyAction = canApproveOrDispatch || canLogMileage || canPrintForm3 || canOpenForm4Row || canEdit || canDelete;
       const liveConflicts = findBookingScheduleConflicts(b, b.id);
       const showRedConflictWarning = b.status !== 'rejected' && liveConflicts.length > 0;
       const redConflictText =
@@ -1004,22 +1063,46 @@ export function renderQueueTable(monthBookings: BookingRecord[]): void {
         </td>
         <td class="py-3 px-3 text-center no-print">
           <div class="flex flex-wrap items-center justify-center gap-1">
-            <button type="button" onclick="openApprovalModal('${escapeHtmlAttr(b.id)}')" title="พิจารณาอนุมัติและจัดรถ"
-              class="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold transition">
-              <i class="fa-solid fa-stamp"></i> อนุมัติ/จัดรถ
-            </button>
-            <button type="button" onclick="openVehicleLogbookModal('${escapeHtmlAttr(b.id)}')" title="ลงเลขไมล์และค่าน้ำมัน"
-              class="px-2 py-1 rounded-lg bg-orange-50 hover:bg-orange-100 text-accent-700 border border-orange-200 text-[11px] font-semibold transition">
-              <i class="fa-solid fa-gauge-high"></i> ลงไมล์/น้ำมัน
-            </button>
-            <button type="button" onclick="openForm3Modal('${escapeHtmlAttr(b.id)}')" title="พิมพ์ใบขอรถ แบบ 3"
-              class="px-2 py-1 rounded-lg bg-moph-50 hover:bg-moph-100 text-moph-700 border border-moph-200 text-[11px] font-semibold transition">
-              <i class="fa-solid fa-print"></i> แบบ 3
-            </button>
-            <button type="button" onclick="openForm4Modal('${escapeHtmlAttr(b.id)}')" title="บันทึกการใช้รถ แบบ 4"
-              class="px-2 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-[11px] font-semibold transition">
-              <i class="fa-solid fa-book-open"></i> แบบ 4
-            </button>
+            ${
+              canApproveOrDispatch
+                ? `
+              <button type="button" onclick="openApprovalModal('${escapeHtmlAttr(b.id)}')" title="จัดรถ & พิจารณาอนุมัติ"
+                class="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold transition">
+                <i class="fa-solid fa-stamp"></i> อนุมัติ/จัดรถ
+              </button>
+            `
+                : ''
+            }
+            ${
+              canLogMileage
+                ? `
+              <button type="button" onclick="openVehicleLogbookModal('${escapeHtmlAttr(b.id)}')" title="ลงเลขไมล์ แนบบิลน้ำมัน และปิดงาน"
+                class="px-2 py-1 rounded-lg bg-orange-50 hover:bg-orange-100 text-accent-700 border border-orange-200 text-[11px] font-semibold transition">
+                <i class="fa-solid fa-gauge-high"></i> ลงไมล์/น้ำมัน
+              </button>
+            `
+                : ''
+            }
+            ${
+              canPrintForm3
+                ? `
+              <button type="button" onclick="openForm3Modal('${escapeHtmlAttr(b.id)}')" title="พิมพ์ใบขอรถ แบบ 3"
+                class="px-2 py-1 rounded-lg bg-moph-50 hover:bg-moph-100 text-moph-700 border border-moph-200 text-[11px] font-semibold transition">
+                <i class="fa-solid fa-print"></i> แบบ 3
+              </button>
+            `
+                : ''
+            }
+            ${
+              canOpenForm4Row
+                ? `
+              <button type="button" onclick="openForm4Modal('${escapeHtmlAttr(b.id)}')" title="บันทึกการใช้รถ แบบ 4"
+                class="px-2 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-[11px] font-semibold transition">
+                <i class="fa-solid fa-book-open"></i> แบบ 4
+              </button>
+            `
+                : ''
+            }
             ${
               canEdit
                 ? `
@@ -1040,6 +1123,7 @@ export function renderQueueTable(monthBookings: BookingRecord[]): void {
             `
                 : ''
             }
+            ${!hasAnyAction ? '<span class="text-[11px] text-slate-400">ดูสถานะเท่านั้น</span>' : ''}
           </div>
         </td>
       </tr>
@@ -1126,9 +1210,9 @@ export function resetBookingForm(): void {
   updateOperatorUIAndPermissions();
 }
 
-export function handleBookingSubmit(e: Event): void {
+export async function handleBookingSubmit(e: Event): Promise<void> {
   e.preventDefault();
-  if (!isLoggedIn()) {
+  if (!isLoggedIn() || !appState.currentUser) {
     showToast('กรุณาเข้าสู่ระบบก่อนกดบันทึกขอใช้รถยนต์ราชการค่ะ', 'warning');
     openLoginModal();
     return;
@@ -1136,9 +1220,17 @@ export function handleBookingSubmit(e: Event): void {
 
   const editId = getVal('editBookingId');
   const isNew = !editId;
+  const existing = editId ? appState.bookings.find((b) => b.id === editId) : null;
+  if (existing && !canEditBookingRecord(existing)) {
+    showToast('ไม่สามารถแก้ไขคำขอของผู้อื่น หรือคำขอที่จัดรถ/อนุมัติแล้วได้ค่ะ', 'error');
+    return;
+  }
 
-  const requester = getVal('reqStaffSelect');
-  const position = getVal('reqPositionInput') || lookupStaffPosition(requester);
+  const canManageFleet = isVehicleSupervisor() || canDispatchVehicles();
+  const requester = canManageFleet ? getVal('reqStaffSelect') : appState.currentUser.displayName;
+  const position = canManageFleet
+    ? getVal('reqPositionInput') || lookupStaffPosition(requester)
+    : appState.currentUser.position || lookupStaffPosition(requester);
   const location = getVal('reqLocationInput').trim();
   const purpose = getVal('reqPurposeInput').trim();
   const passengers = parseInt(getVal('reqPassengersInput'), 10) || 1;
@@ -1147,14 +1239,27 @@ export function handleBookingSubmit(e: Event): void {
   const endDate = getVal('reqEndDateInput') || startDate;
   const endTime = getVal('reqEndTimeInput') || '16:30';
   const phone = getVal('reqPhoneInput').trim();
-  const vehicle = getVal('reqVehicleInput');
-  const driver = getVal('reqDriverInput');
-  const status = isVehicleAdmin() ? getVal('reqStatusInput') : 'pending';
+  const vehicle = canManageFleet ? getVal('reqVehicleInput') : existing?.vehicle || LOCKED_VEHICLES[0].name;
+  const driver = canManageFleet ? getVal('reqDriverInput') : existing?.driver || LOCKED_DRIVERS[0].name;
+  const status = canManageFleet ? (getVal('reqStatusInput') as BookingRecord['status']) : existing ? existing.status : 'pending';
   const distance = parseFloat(getVal('reqDistanceInput')) || 0;
   const fuelCost = parseFloat(getVal('reqFuelCostInput')) || 0;
   const hotel = getVal('reqHotelInput').trim();
 
-  const existing = editId ? appState.bookings.find((b) => b.id === editId) : null;
+  const authAction = isNew
+    ? canManageFleet && stripThaiPrefix(requester) !== stripThaiPrefix(appState.currentUser.displayName)
+      ? 'booking.createForOther'
+      : 'booking.create'
+    : 'booking.edit';
+  if (
+    !(await authorizeServerAction(authAction, {
+      targetRequester: requester,
+      bookingStatus: existing?.status || 'pending',
+    }))
+  ) {
+    return;
+  }
+
   const bookingObj: BookingRecord = {
     id: editId || 'bk_' + Date.now(),
     requester,
@@ -1169,12 +1274,17 @@ export function handleBookingSubmit(e: Event): void {
     phone,
     vehicle,
     driver,
-    status: existing && !isVehicleAdmin() ? existing.status : status,
+    status: existing && !canManageFleet ? existing.status : status,
     distance,
     fuelCost,
     hotel,
     approvedBy: existing ? existing.approvedBy || 'นางสาวมัณฑิกา ประชากิจ' : 'นางสาวมัณฑิกา ประชากิจ',
     actingDirector: existing ? Boolean(existing.actingDirector) : false,
+    dispatchedBy: existing?.dispatchedBy || '',
+    dispatchedAt: existing?.dispatchedAt || '',
+    closedBy: existing?.closedBy || '',
+    closedAt: existing?.closedAt || '',
+    rejectionReason: existing?.rejectionReason || '',
     isConflictConfirmed: false,
     conflictNote: '',
     createdAt: existing ? existing.createdAt : new Date().toISOString(),
@@ -1235,6 +1345,13 @@ export function finalizeSaveBooking(bookingObj: BookingRecord, isNew: boolean): 
   resetBookingForm();
   renderDashboard();
 
+  recordActivityLog(
+    'booking',
+    isNew ? 'ยื่นคำขอใช้รถยนต์ราชการ' : 'แก้ไขคำขอใช้รถยนต์ราชการ',
+    `${bookingObj.location} (${formatThaiDateShort(bookingObj.startDate)} ${formatTimeThai(bookingObj.startTime)}-${formatTimeThai(bookingObj.endTime)} น.) • ผู้ขอ: ${bookingObj.requester}`,
+    bookingObj.id
+  );
+
   if (bookingObj.isConflictConfirmed) {
     playNotificationChime();
     showToast(
@@ -1281,6 +1398,7 @@ export function editBooking(bookingId: string): void {
   setVal('reqFuelCostInput', String(b.fuelCost || 0));
   setVal('reqHotelInput', b.hotel || '');
 
+  switchDashboardRoom('booking');
   const formCard = $id('bookingFormCard');
   if (formCard) formCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
@@ -1289,18 +1407,32 @@ export function deleteBooking(bookingId: string): void {
   const b = appState.bookings.find((item) => item.id === bookingId);
   if (!b) return;
   if (!canDeleteBookingRecord(b)) {
-    showToast('รายการที่อนุมัติแล้วสามารถลบได้เฉพาะแอดมินยานพาหนะ 5 ท่านเท่านั้นค่ะ', 'error');
+    showToast('รายการที่จัดรถหรืออนุมัติแล้วสามารถลบได้เฉพาะหัวหน้างานหรือผู้ดูแลระบบเท่านั้นค่ะ', 'error');
     return;
   }
 
   setText('deleteConfirmDesc', `ต้องการลบรายการไป "${b.location}" (${formatThaiDateShort(b.startDate)}) ใช่หรือไม่?`);
   const btn = $id('confirmDeleteActionBtn');
   if (btn) {
-    btn.onclick = () => {
+    btn.onclick = async () => {
+      if (
+        !(await authorizeServerAction('booking.delete', {
+          targetRequester: b.requester,
+          bookingStatus: b.status,
+        }))
+      ) {
+        return;
+      }
       appState.bookings = appState.bookings.filter((item) => item.id !== bookingId);
       if (window.CloudDB) window.CloudDB.deleteBooking(bookingId);
       renderDashboard();
       closeModal('deleteConfirmModal');
+      recordActivityLog(
+        'booking',
+        'ยกเลิก/ลบคำขอใช้รถ',
+        `ลบรายการ "${b.location}" (${formatThaiDateShort(b.startDate)}) ของ ${b.requester}`,
+        b.id
+      );
       showToast('ลบรายการจองคิวรถเรียบร้อยแล้ว', 'info');
     };
   }
@@ -1311,6 +1443,10 @@ export function openStaffDirectoryModal(): void {
   if (!isLoggedIn()) {
     showToast('กรุณาเข้าสู่ระบบก่อนใช้งานจัดการรายชื่อบุคลากรค่ะ', 'warning');
     openLoginModal();
+    return;
+  }
+  if (!canManageStaffDirectory()) {
+    showToast('เฉพาะ Super Admin หรือหัวหน้างานที่ได้รับสิทธิ์เท่านั้นที่สามารถจัดการรายชื่อบุคลากรได้ค่ะ', 'error');
     return;
   }
   renderStaffDirectoryList();
@@ -1341,11 +1477,15 @@ export function renderStaffDirectoryList(): void {
     .join('');
 }
 
-export function addNewStaffMember(e: Event): void {
+export async function addNewStaffMember(e: Event): Promise<void> {
   e.preventDefault();
   if (!isLoggedIn()) {
     showToast('กรุณาเข้าสู่ระบบก่อนเพิ่มรายชื่อบุคลากรค่ะ', 'warning');
     openLoginModal();
+    return;
+  }
+  if (!canManageStaffDirectory() || !(await authorizeServerAction('staff.manage'))) {
+    showToast('คุณไม่มีสิทธิ์เพิ่มรายชื่อบุคลากรค่ะ', 'error');
     return;
   }
   const name = getVal('newStaffName').trim();
@@ -1379,6 +1519,7 @@ export function addNewStaffMember(e: Event): void {
       displayName: name,
       position,
       role: 'user',
+      driverType: 'none',
       isSystemRoot: false,
     };
     appState.userAccounts.push(newUserObj);
@@ -1390,13 +1531,23 @@ export function addNewStaffMember(e: Event): void {
   setVal('newStaffName', '');
   setVal('newStaffPosition', '');
   setVal('newStaffUsername', '');
+  recordActivityLog(
+    'system',
+    'เพิ่มรายชื่อบุคลากร',
+    `เพิ่ม "${name}" (${position}) เข้ารายชื่อบุคลากรในระบบ`,
+    newStaffId
+  );
   showToast(`เพิ่มรายชื่อ "${name}" และสร้างบัญชีเข้าสู่ระบบเรียบร้อยแล้ว`, 'success');
 }
 
-export function removeStaffMember(idx: number): void {
+export async function removeStaffMember(idx: number): Promise<void> {
   if (!isLoggedIn()) {
     showToast('กรุณาเข้าสู่ระบบก่อนลบรายชื่อบุคลากรค่ะ', 'warning');
     openLoginModal();
+    return;
+  }
+  if (!canManageStaffDirectory() || !(await authorizeServerAction('staff.manage'))) {
+    showToast('คุณไม่มีสิทธิ์ลบรายชื่อบุคลากรค่ะ', 'error');
     return;
   }
   const removed = appState.staffDirectory.splice(idx, 1)[0];
@@ -1405,10 +1556,22 @@ export function removeStaffMember(idx: number): void {
   }
   populateStaffDropdowns();
   renderStaffDirectoryList();
-  if (removed) showToast(`ลบรายชื่อ "${removed.name}" แล้ว`, 'info');
+  if (removed) {
+    recordActivityLog(
+      'system',
+      'ลบรายชื่อบุคลากร',
+      `ลบ "${removed.name}" ออกจากรายชื่อบุคลากร`,
+      removed.id
+    );
+    showToast(`ลบรายชื่อ "${removed.name}" แล้ว`, 'info');
+  }
 }
 
 export function exportStaffAndUsersToExcel(): void {
+  if (!canManageStaffDirectory()) {
+    showToast('เฉพาะ Super Admin หรือหัวหน้างานเท่านั้นที่สามารถส่งออกรายชื่อบุคลากรได้ค่ะ', 'error');
+    return;
+  }
   let rowsHtml = `
     <tr style="background-color:#047857;color:#ffffff;font-weight:bold;">
       <th>ลำดับ</th>
@@ -1438,7 +1601,11 @@ export function exportStaffAndUsersToExcel(): void {
   showToast('ดาวน์โหลดฐานข้อมูลบุคลากร (Excel) เรียบร้อยแล้ว', 'success');
 }
 
-export function exportUserAccountsToExcel(): void {
+export async function exportUserAccountsToExcel(): Promise<void> {
+  if (!canManageUsers() || !(await authorizeServerAction('users.manage'))) {
+    showToast('เฉพาะ Super Admin เท่านั้นที่สามารถส่งออกบัญชีผู้ใช้งานได้ค่ะ', 'error');
+    return;
+  }
   let rowsHtml = `
     <tr style="background-color:#1e293b;color:#ffffff;font-weight:bold;">
       <th>ลำดับ</th>

@@ -28,6 +28,7 @@ import {
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 import {
+  ActivityLogEntry,
   AnnualSummaryRecord,
   AppState,
   BookingRecord,
@@ -164,6 +165,7 @@ export interface CloudSyncCallbacks {
   onAuthorizedOfficialsSnapshot: (items: OfficialInfo[]) => void;
   onAnnouncementSnapshot: (ann: AppState['announcement']) => void;
   onTelegramSnapshot: (tg: AppState['telegram']) => void;
+  onActivityLogsSnapshot?: (items: ActivityLogEntry[]) => void;
   getSeedSnapshot: () => {
     userAccounts: UserAccount[];
     staffDirectory: StaffMember[];
@@ -413,6 +415,15 @@ export function startCloudAuthAndRealtimeSync(callbacks: CloudSyncCallbacks): ()
         }
       });
     });
+
+    listenCollection('activityLogs', 120, (items) => {
+      const sorted = [...items].sort((a, b) => {
+        const ta = new Date(a.createdAt || 0).getTime() || 0;
+        const tb = new Date(b.createdAt || 0).getTime() || 0;
+        return tb - ta;
+      });
+      callbacks.onActivityLogsSnapshot?.(sorted as ActivityLogEntry[]);
+    });
   });
 
   return () => {
@@ -437,7 +448,7 @@ function requireCloudSyncUid(): string {
 export async function writeBookingDoc(b: BookingRecord): Promise<void> {
   const uid = requireCloudSyncUid();
   const safeId = toSafeFirestoreId(b.id, 'bk');
-  const validStatus = ['pending', 'approved', 'completed', 'rejected'].includes(b.status)
+  const validStatus = ['pending', 'pending_director', 'approved', 'completed', 'rejected'].includes(b.status)
     ? b.status
     : 'pending';
   const payload = {
@@ -459,9 +470,14 @@ export async function writeBookingDoc(b: BookingRecord): Promise<void> {
     distance: clampNum(b.distance, 0, 500000),
     fuelCost: clampNum(b.fuelCost, 0, 5000000),
     hotel: clampStr(b.hotel || '', 500),
+    dispatchedBy: clampStr(b.dispatchedBy || '', 200),
+    dispatchedAt: clampStr(b.dispatchedAt || '', 64),
     approvedBy: clampStr(b.approvedBy || '', 200),
     actingDirector: Boolean(b.actingDirector),
     approvedAt: clampStr(b.approvedAt || '', 64),
+    closedBy: clampStr(b.closedBy || '', 200),
+    closedAt: clampStr(b.closedAt || '', 64),
+    rejectionReason: clampStr(b.rejectionReason || '', 1000),
     isConflictConfirmed: Boolean(b.isConflictConfirmed),
     conflictNote: clampStr(b.conflictNote || '', 1000),
     createdAt: clampStr(b.createdAt || new Date().toISOString(), 64),
@@ -639,7 +655,24 @@ export async function deleteStaffMemberDoc(id: string): Promise<void> {
 export async function writeStaffAccountDoc(u: UserAccount): Promise<void> {
   const uid = requireCloudSyncUid();
   const safeId = toSafeFirestoreId(u.id, 'usr');
-  const validRole = ['super_admin', 'vehicle_admin', 'user'].includes(u.role) ? u.role : 'user';
+  const validRole = ['super_admin', 'vehicle_admin', 'driver', 'user'].includes(u.role)
+    ? u.role
+    : 'user';
+  const validDriverType =
+    u.driverType === 'main' || u.driverType === 'reserve' || u.driverType === 'none'
+      ? u.driverType
+      : validRole === 'driver'
+        ? 'main'
+        : 'none';
+  const rawPerms = u.permissions;
+  const normalizedPerms = {
+    dispatch: Boolean(rawPerms ? rawPerms.dispatch : validRole === 'super_admin' || validRole === 'vehicle_admin'),
+    approve: Boolean(rawPerms ? rawPerms.approve : validRole === 'super_admin' || validRole === 'vehicle_admin'),
+    reports: Boolean(rawPerms ? rawPerms.reports : validRole === 'super_admin' || validRole === 'vehicle_admin'),
+    staff: Boolean(rawPerms ? rawPerms.staff : validRole === 'super_admin' || validRole === 'vehicle_admin'),
+    announcement: Boolean(rawPerms ? rawPerms.announcement : validRole === 'super_admin' || validRole === 'vehicle_admin'),
+    drive: Boolean(rawPerms ? rawPerms.drive : validRole === 'driver'),
+  };
   const payload = {
     orgCode: 'mhc8',
     id: safeId,
@@ -648,6 +681,9 @@ export async function writeStaffAccountDoc(u: UserAccount): Promise<void> {
     displayName: clampStr(u.displayName || u.username, 200),
     position: clampStr(u.position || '', 200),
     role: validRole,
+    driverType: validDriverType,
+    roleCustomized: Boolean(u.roleCustomized),
+    permissions: normalizedPerms,
     isSystemRoot: Boolean(u.isSystemRoot),
     updatedByUid: uid,
     updatedAt: serverTimestamp(),
@@ -738,5 +774,31 @@ export async function writeTelegramDoc(tg: AppState['telegram']): Promise<void> 
     await setDoc(doc(db, 'appConfig', 'telegram'), payload);
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, 'appConfig/telegram');
+  }
+}
+
+export async function writeActivityLogDoc(entry: ActivityLogEntry): Promise<void> {
+  const uid = requireCloudSyncUid();
+  const safeId = toSafeFirestoreId(entry.id, 'act');
+  const validCategory = ['booking', 'approval', 'driver', 'system'].includes(entry.category)
+    ? entry.category
+    : 'system';
+  const payload = {
+    orgCode: 'mhc8',
+    id: safeId,
+    actorName: clampStr(entry.actorName || 'ผู้ใช้งานระบบ', 200),
+    actorRole: clampStr(entry.actorRole || 'user', 50),
+    category: validCategory,
+    actionLabel: clampStr(entry.actionLabel || 'ทำรายการในระบบ', 200),
+    detail: clampStr(entry.detail || '', 1000),
+    targetId: clampStr(entry.targetId || '', 128),
+    createdAt: clampStr(entry.createdAt || new Date().toISOString(), 64),
+    updatedByUid: uid,
+    updatedAt: serverTimestamp(),
+  };
+  try {
+    await setDoc(doc(db, 'activityLogs', safeId), payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `activityLogs/${safeId}`);
   }
 }

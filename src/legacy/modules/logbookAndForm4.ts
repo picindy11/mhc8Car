@@ -1,4 +1,5 @@
 import {
+  BookingRecord,
   Form4Record,
   Form4Row,
   FuelBillItem,
@@ -12,27 +13,818 @@ import { normalizeLogbookKey } from '../../firebase';
 import {
   $id,
   appState,
+  authorizeServerAction,
+  canAccessAllReports,
+  canAccessLogbookAndForm4,
+  canAccessMyJobs,
+  canCloseDriverTrip,
+  canDispatchVehicles,
   closeModal,
+  dashboardHooks,
   escapeHtmlAttr,
   formatForm4DateByMode,
   formatThaiDateFull,
   formatThaiDateShort,
   formatTimeThai,
   formStateFlags,
+  getBookingStatusMeta,
+  getServerSessionBearerToken,
   getVal,
+  hasPermission,
+  isDriverRole,
   isLoggedIn,
+  isVehicleSupervisor,
   lookupStaffPosition,
   openLoginModal,
   openModal,
   persistBookings,
+  recordActivityLog,
   setText,
   setVal,
   showToast,
   stripThaiPrefix,
+  syncServerRbacSession,
+  updateOperatorUIAndPermissions,
   zoomState,
 } from './coreAndAuth';
 import { renderDashboard } from './fuelHotelsDashboard';
 import { exportElementToImageFile, exportElementToPdfFile, exportElementToWordDoc } from './exportHelpers';
+
+// =========================================================================
+// 8B. DRIVER "MY JOBS" (งานของฉัน) WORKFLOW & TRIP CLOSURE
+// =========================================================================
+let myJobsFilterState: 'active' | 'completed' | 'all' = 'active';
+
+export function openMyJobsModal(): void {
+  if (!isLoggedIn() || !appState.currentUser) {
+    showToast('กรุณาเข้าสู่ระบบก่อนเปิดเมนู "งานของฉัน" ค่ะ', 'warning');
+    openLoginModal();
+    return;
+  }
+  if (!canAccessMyJobs()) {
+    showToast('เมนู "งานของฉัน" สงวนสิทธิ์สำหรับพนักงานขับรถ หัวหน้างาน และ Super Admin ค่ะ', 'error');
+    return;
+  }
+
+  const isDriverFocused =
+    (isDriverRole() || hasPermission('drive')) &&
+    !isVehicleSupervisor() &&
+    !canDispatchVehicles() &&
+    !canAccessAllReports();
+
+  const subtitleEl = $id('myJobsModalSubtitle');
+  if (subtitleEl) {
+    subtitleEl.textContent = isDriverFocused
+      ? `แสดงเฉพาะทริปที่มอบหมายให้ ${appState.currentUser.displayName} — ลงเลขไมล์ แนบบิลน้ำมัน และปิดงานเมื่อกลับถึงศูนย์`
+      : 'โหมดดูภาพรวมงานคนขับรถทั้งหมด (หัวหน้างาน / Super Admin)';
+  }
+
+  const filterWrap = $id('myJobsDriverFilterWrap');
+  const filterSel = $id('myJobsDriverFilter') as HTMLSelectElement | null;
+  if (filterWrap && filterSel) {
+    filterWrap.classList.toggle('hidden', isDriverFocused);
+    if (!isDriverFocused) {
+      const prev = filterSel.value || 'all';
+      filterSel.innerHTML =
+        `<option value="all">พนักงานขับรถทุกคน</option>` +
+        LOCKED_DRIVERS.map(
+          (d) => `<option value="${escapeHtmlAttr(d.name)}">${escapeHtmlAttr(d.name)}</option>`
+        ).join('');
+      filterSel.value = prev;
+    }
+  }
+
+  toggleModalAdvisoryPanel(false);
+  switchMyJobsFilter(myJobsFilterState);
+  openModal('myJobsModal');
+}
+
+export function switchMyJobsFilter(mode: 'active' | 'completed' | 'all'): void {
+  myJobsFilterState = mode;
+  (['active', 'completed', 'all'] as const).forEach((key) => {
+    const btn = $id(`myJobsTab_${key}`);
+    if (!btn) return;
+    btn.className =
+      key === mode
+        ? 'px-3 py-1.5 rounded-lg bg-moph-600 text-white shadow-xs transition'
+        : 'px-3 py-1.5 rounded-lg text-slate-600 hover:bg-slate-50 transition';
+  });
+  renderMyJobsModalContent();
+}
+
+export function renderMyJobsModalContent(): void {
+  const container = $id('myJobsListContainer');
+  if (!container || !appState.currentUser) return;
+
+  const isDriverFocused =
+    (isDriverRole() || hasPermission('drive')) &&
+    !isVehicleSupervisor() &&
+    !canDispatchVehicles() &&
+    !canAccessAllReports();
+  const canPerformDriverActions = isDriverRole() || hasPermission('drive');
+  const selectedDriverFilter = isDriverFocused
+    ? appState.currentUser.displayName
+    : getVal('myJobsDriverFilter') || 'all';
+
+  const jobs = appState.bookings
+    .filter((b) => {
+      if (b.status === 'rejected') return false;
+      if (
+        selectedDriverFilter !== 'all' &&
+        stripThaiPrefix(b.driver) !== stripThaiPrefix(selectedDriverFilter)
+      ) {
+        return false;
+      }
+      if (myJobsFilterState === 'active') {
+        return b.status === 'approved' || b.status === 'pending_director' || b.status === 'pending';
+      }
+      if (myJobsFilterState === 'completed') {
+        return b.status === 'completed';
+      }
+      return true;
+    })
+    .sort((a, b) => (b.startDate || '').localeCompare(a.startDate || ''));
+
+  if (jobs.length === 0) {
+    container.innerHTML = `
+      <div class="p-8 text-center bg-white rounded-2xl border border-slate-200 text-slate-400 text-xs sm:text-sm">
+        <i class="fa-regular fa-calendar-check text-3xl mb-2 block text-slate-300"></i>
+        ไม่มีทริปงานในช่วงสถานะที่เลือกในขณะนี้
+      </div>
+    `;
+    return;
+  }
+
+  container.innerHTML = jobs
+    .map((b) => {
+      const meta = getBookingStatusMeta(b.status);
+      const isOwnAssignedTrip =
+        stripThaiPrefix(b.driver) === stripThaiPrefix(appState.currentUser!.displayName);
+      const showDriverButtons = canPerformDriverActions && isOwnAssignedTrip;
+      const linkedLog = appState.vehicleLogs.find((lg) => lg.bookingId === b.id);
+
+      return `
+      <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs space-y-2.5 text-xs sm:text-sm">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2">
+          <div>
+            <div class="font-heading font-bold text-slate-800 text-sm">${escapeHtmlAttr(b.location)}</div>
+            <div class="text-xs text-slate-500">${escapeHtmlAttr(b.purpose)}</div>
+          </div>
+          <span class="px-2.5 py-1 rounded-full text-[11px] font-bold shrink-0 ${meta.badgeClass}">${escapeHtmlAttr(meta.label)}</span>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-xs text-slate-700">
+          <div><strong>วันเดินทาง:</strong> ${formatThaiDateShort(b.startDate)} (${formatTimeThai(b.startTime)}-${formatTimeThai(b.endTime)} น.)</div>
+          <div><strong>ผู้ขอใช้รถ:</strong> ${escapeHtmlAttr(b.requester)}</div>
+          <div><strong>รถยนต์:</strong> <span class="text-accent-700 font-semibold">${escapeHtmlAttr(b.vehicle)}</span></div>
+          <div><strong>พนักงานขับรถ:</strong> <span class="text-moph-700 font-semibold">${escapeHtmlAttr(b.driver)}</span></div>
+          <div><strong>เลขไมล์ / ระยะทาง:</strong> ${linkedLog ? `${Number(linkedLog.startMile || 0).toLocaleString()} - ${Number(linkedLog.endMile || 0).toLocaleString()} (${Number(linkedLog.distance || 0).toLocaleString()} กม.)` : `${Number(b.distance || 0).toLocaleString()} กม.`}</div>
+          <div><strong>ค่าน้ำมันที่บันทึก:</strong> ${(linkedLog ? Number(linkedLog.fuelCost || 0) : Number(b.fuelCost || 0)).toLocaleString('th-TH', { minimumFractionDigits: 2 })} บาท</div>
+        </div>
+
+        <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+          <span class="text-[11px] text-slate-400">
+            ${
+              showDriverButtons
+                ? '<i class="fa-solid fa-circle-check text-teal-600"></i> ทริปที่มอบหมายให้คุณ'
+                : '<i class="fa-regular fa-eye"></i> โหมดดูรายละเอียด'
+            }
+          </span>
+          <div class="flex flex-wrap items-center gap-1.5">
+            <button type="button" onclick="openDriverAdvisoryForTrip('${escapeHtmlAttr(b.id)}')"
+              class="px-3 py-1.5 rounded-xl bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200 text-xs font-heading font-semibold transition">
+              <i class="fa-solid fa-route"></i> เช็กเส้นทาง &amp; เหตุการณ์
+            </button>
+            <button type="button" onclick="closeModal('myJobsModal'); openForm3Modal('${escapeHtmlAttr(b.id)}');"
+              class="px-3 py-1.5 rounded-xl bg-moph-50 hover:bg-moph-100 text-moph-700 border border-moph-200 text-xs font-heading font-semibold transition">
+              <i class="fa-solid fa-file-lines"></i> ใบขอรถ แบบ 3
+            </button>
+            ${
+              showDriverButtons
+                ? `
+              <button type="button" onclick="closeModal('myJobsModal'); openVehicleLogbookModal('${escapeHtmlAttr(b.id)}', 'fuel_usage');"
+                class="px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-accent-700 border border-amber-200 text-xs font-heading font-semibold transition">
+                <i class="fa-solid fa-gas-pump"></i> ลงไมล์ &amp; แนบบิลน้ำมัน
+              </button>
+              ${
+                b.status === 'approved'
+                  ? `
+                <button type="button" onclick="quickCloseDriverTrip('${escapeHtmlAttr(b.id)}')"
+                  class="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-heading font-semibold shadow-xs transition">
+                  <i class="fa-solid fa-flag-checkered"></i> ปิดงาน (เสร็จสิ้นภารกิจ)
+                </button>
+              `
+                  : ''
+              }
+            `
+                : ''
+            }
+          </div>
+        </div>
+      </div>
+    `;
+    })
+    .join('');
+}
+
+export async function quickCloseDriverTrip(bookingId: string): Promise<void> {
+  const bk = appState.bookings.find((b) => b.id === bookingId);
+  if (!bk || !appState.currentUser) return;
+  if (!canCloseDriverTrip(bk) || !(await authorizeServerAction('booking.closeTrip', { targetDriver: bk.driver }))) {
+    showToast('คุณสามารถปิดงานได้เฉพาะทริปที่ตนเองเป็นผู้ขับเท่านั้นค่ะ', 'error');
+    return;
+  }
+  if (bk.status === 'completed') {
+    showToast('ทริปนี้ปิดงานเรียบร้อยแล้วค่ะ', 'info');
+    return;
+  }
+  if (bk.status !== 'approved') {
+    showToast('สามารถปิดงานได้เฉพาะทริปที่ได้รับการอนุมัติแล้วเท่านั้นค่ะ', 'warning');
+    return;
+  }
+
+  bk.status = 'completed';
+  bk.closedBy = appState.currentUser.displayName;
+  bk.closedAt = new Date().toISOString();
+  persistBookings(bk);
+  renderMyJobsModalContent();
+  renderDashboard();
+  updateOperatorUIAndPermissions();
+  recordActivityLog(
+    'driver',
+    'ปิดงานทริปเดินทาง',
+    `ปิดงานภารกิจ "${bk.location}" (${bk.vehicle}) เป็นเสร็จสิ้นภารกิจ`,
+    bk.id
+  );
+  showToast(`ปิดงานภารกิจ "${bk.location}" เป็นเสร็จสิ้นภารกิจเรียบร้อยแล้ว`, 'success');
+}
+
+// =========================================================================
+// 8C. AI-POWERED DAILY DRIVER BRIEFING & ROUTE EVENT ADVISORY GUIDE
+// =========================================================================
+interface DriverAdvisoryCitation {
+  url: string;
+  title: string;
+  source?: string;
+  category?: 'traffic' | 'accident' | 'fuel' | string;
+  pubDate?: string;
+}
+
+interface DriverAdvisoryResponse {
+  mode?: 'daily' | 'route';
+  destination: string;
+  startDate: string;
+  endDate: string;
+  dateRangeLabel: string;
+  checkedAt: string;
+  aiEnhanced?: boolean;
+  weatherSummary?: string;
+  pttHighlights?: {
+    updatedLabel?: string;
+    dieselB7?: number | null;
+    gasohol95?: number | null;
+  };
+  riskLevel: string;
+  routeCorridor: string;
+  trafficClosures: string;
+  accidentsHazards: string;
+  fuelNewsSummary?: string;
+  floodWeather: string;
+  driverTips: string;
+  rawText: string;
+  citations?: DriverAdvisoryCitation[];
+}
+
+const dailyBriefingState: {
+  inFlight: boolean;
+  lastLoadedUserId: string;
+  lastLoadedDateKey: string;
+  customRouteMode: boolean;
+  cachedDaily: DriverAdvisoryResponse | null;
+} = {
+  inFlight: false,
+  lastLoadedUserId: '',
+  lastLoadedDateKey: '',
+  customRouteMode: false,
+  cachedDaily: null,
+};
+
+function getDriverAdvisoryTripsPool(): BookingRecord[] {
+  if (!isLoggedIn() || !appState.currentUser || !canAccessMyJobs()) return [];
+  const driverFocused =
+    (isDriverRole() || hasPermission('drive')) &&
+    !isVehicleSupervisor() &&
+    !canDispatchVehicles() &&
+    !canAccessAllReports();
+  const meClean = stripThaiPrefix(appState.currentUser.displayName);
+
+  return [...appState.bookings]
+    .filter((b) => {
+      if (b.status === 'rejected' || b.status === 'completed') return false;
+      if (driverFocused) {
+        return stripThaiPrefix(b.driver) === meClean;
+      }
+      return true;
+    })
+    .sort((a, b) => (a.startDate || '').localeCompare(b.startDate || ''));
+}
+
+export function populateDriverHomeAdvisoryTrips(): void {
+  const sel = $id('homeAdvTripSelect') as HTMLSelectElement | null;
+  if (!sel) return;
+
+  const trips = getDriverAdvisoryTripsPool();
+  const prevVal = sel.value;
+
+  sel.innerHTML =
+    `<option value="">-- กำหนดปลายทาง/วันที่เอง --</option>` +
+    trips
+      .map((b) => {
+        const drvShort = stripThaiPrefix(b.driver).split(' ')[0] || '';
+        const drvPart = drvShort ? ` • พขร.${escapeHtmlAttr(drvShort)}` : '';
+        return `<option value="${escapeHtmlAttr(b.id)}">${escapeHtmlAttr(formatThaiDateShort(b.startDate))} • ${escapeHtmlAttr(b.location)}${drvPart}</option>`;
+      })
+      .join('');
+
+  if (prevVal && trips.some((b) => b.id === prevVal)) {
+    sel.value = prevVal;
+  }
+
+  const destEl = $id('homeAdvDestInput') as HTMLInputElement | null;
+  const dateEl = $id('homeAdvDateInput') as HTMLInputElement | null;
+  const todayIso = new Date().toISOString().split('T')[0];
+
+  if (dateEl && !dateEl.value) {
+    const firstUpcoming = trips.find((b) => (b.startDate || '') >= todayIso) || trips[0];
+    if (firstUpcoming) {
+      dateEl.value = firstUpcoming.startDate || todayIso;
+      if (destEl && !destEl.value.trim() && firstUpcoming.location) {
+        destEl.value = firstUpcoming.location;
+        sel.value = firstUpcoming.id;
+      }
+    } else {
+      dateEl.value = todayIso;
+    }
+  }
+
+  if (isLoggedIn() && appState.currentUser && canAccessMyJobs() && !dailyBriefingState.customRouteMode) {
+    void loadDailyDriverBriefing(false);
+  }
+}
+
+export function resetHomeAdvisoryToDaily(): void {
+  dailyBriefingState.customRouteMode = false;
+  const backBtn = $id('homeAdvBackDailyBtn');
+  if (backBtn) backBtn.classList.add('hidden');
+  if (dailyBriefingState.cachedDaily) {
+    renderDriverAdvisoryResult('home', dailyBriefingState.cachedDaily);
+  } else {
+    void loadDailyDriverBriefing(false);
+  }
+}
+
+export async function loadDailyDriverBriefing(forceRefresh = false): Promise<void> {
+  if (!isLoggedIn() || !appState.currentUser || !canAccessMyJobs()) return;
+  const todayKey = new Date().toISOString().split('T')[0];
+  const userId = appState.currentUser.id;
+
+  if (
+    !forceRefresh &&
+    dailyBriefingState.cachedDaily &&
+    dailyBriefingState.lastLoadedUserId === userId &&
+    dailyBriefingState.lastLoadedDateKey === todayKey
+  ) {
+    renderDriverAdvisoryResult('home', dailyBriefingState.cachedDaily);
+    return;
+  }
+  if (dailyBriefingState.inFlight) return;
+  if (!getServerSessionBearerToken()) return;
+
+  dailyBriefingState.inFlight = true;
+  if (forceRefresh) dailyBriefingState.customRouteMode = false;
+
+  const refreshBtn = $id('homeAdvRefreshDailyBtn') as HTMLButtonElement | null;
+  const iconEl = refreshBtn?.querySelector('i');
+  if (refreshBtn) refreshBtn.disabled = true;
+  if (iconEl) iconEl.classList.add('fa-spin');
+
+  const resultBox = $id('homeAdvResultBox');
+  if (resultBox && (!dailyBriefingState.cachedDaily || forceRefresh)) {
+    resultBox.innerHTML = `
+      <div class="p-4 text-center text-teal-800 space-y-1.5">
+        <i class="fa-solid fa-tower-broadcast fa-beat text-xl text-teal-600"></i>
+        <div class="font-heading font-semibold text-xs sm:text-sm">กำลังดึงรายงานเหตุการณ์ จราจร อุบัติเหตุ และข่าวราคาน้ำมันวันนี้...</div>
+      </div>
+    `;
+  }
+
+  try {
+    const callDaily = async () =>
+      fetch(`/api/driver-daily-briefing${forceRefresh ? '?refresh=1' : ''}`, {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${getServerSessionBearerToken()}`,
+        },
+        cache: 'no-store',
+      });
+
+    let resp = await callDaily();
+    if (resp.status === 401) {
+      await syncServerRbacSession(appState.currentUser);
+      if (getServerSessionBearerToken()) {
+        resp = await callDaily();
+      }
+    }
+
+    const resData = await resp.json().catch(() => null);
+    if (!resp.ok || !resData) {
+      const errMsg =
+        (resData && typeof resData.error === 'string' && resData.error) ||
+        'ไม่สามารถโหลดรายงานเหตุการณ์ประจำวันนี้ได้ในขณะนี้ค่ะ';
+      if (resultBox) {
+        resultBox.innerHTML = `
+          <div class="rounded-xl border border-rose-200 bg-rose-50 p-3 text-rose-700 text-xs flex items-center justify-between gap-2">
+            <span><i class="fa-solid fa-circle-exclamation mr-1"></i> ${escapeHtmlAttr(errMsg)}</span>
+            <button type="button" onclick="loadDailyDriverBriefing(true)" class="px-2.5 py-1 rounded-lg bg-white border border-rose-200 text-rose-700 font-semibold shrink-0">ลองใหม่</button>
+          </div>
+        `;
+      }
+      return;
+    }
+
+    dailyBriefingState.cachedDaily = resData as DriverAdvisoryResponse;
+    dailyBriefingState.lastLoadedUserId = userId;
+    dailyBriefingState.lastLoadedDateKey = todayKey;
+
+    if (!dailyBriefingState.customRouteMode) {
+      const backBtn = $id('homeAdvBackDailyBtn');
+      if (backBtn) backBtn.classList.add('hidden');
+      renderDriverAdvisoryResult('home', dailyBriefingState.cachedDaily);
+    }
+    if (forceRefresh) {
+      showToast('อัปเดตรายงานจราจร อุบัติเหตุ และข่าวราคาน้ำมันวันนี้แล้วค่ะ', 'success');
+    }
+  } catch (err) {
+    console.warn('Daily briefing load error:', err);
+  } finally {
+    dailyBriefingState.inFlight = false;
+    if (refreshBtn) refreshBtn.disabled = false;
+    if (iconEl) iconEl.classList.remove('fa-spin');
+  }
+}
+
+export function handleAdvisoryTripPresetChange(scope: 'home' | 'modal'): void {
+  const selId = scope === 'home' ? 'homeAdvTripSelect' : '';
+  if (!selId) return;
+  const bkId = getVal(selId);
+  if (!bkId) return;
+  const bk = appState.bookings.find((b) => b.id === bkId);
+  if (!bk) return;
+
+  const todayIso = new Date().toISOString().split('T')[0];
+  setVal(`${scope}AdvDestInput`, bk.location || '');
+  setVal(`${scope}AdvDateInput`, bk.startDate || todayIso);
+}
+
+export function toggleModalAdvisoryPanel(show?: boolean): void {
+  const panel = $id('myJobsAdvisoryPanel');
+  if (!panel) return;
+  const shouldShow = typeof show === 'boolean' ? show : panel.classList.contains('hidden');
+  panel.classList.toggle('hidden', !shouldShow);
+}
+
+export function openDriverAdvisoryForTrip(bookingId: string): void {
+  const bk = appState.bookings.find((b) => b.id === bookingId);
+  if (!bk) return;
+  const todayIso = new Date().toISOString().split('T')[0];
+  setVal('modalAdvDestInput', bk.location || '');
+  setVal('modalAdvDateInput', bk.startDate || todayIso);
+  const dateText =
+    bk.endDate && bk.endDate !== bk.startDate
+      ? `${formatThaiDateShort(bk.startDate)} - ${formatThaiDateShort(bk.endDate)}`
+      : formatThaiDateShort(bk.startDate);
+  setText('modalAdvMetaLabel', `ทริป ${dateText} • ${bk.purpose || bk.location}`);
+  toggleModalAdvisoryPanel(true);
+  void runDriverAdvisorySearch('modal', bk);
+}
+
+function formatAdvisoryTextHtml(text: string): string {
+  return escapeHtmlAttr(String(text || '').trim()).replace(/\r?\n/g, '<br>');
+}
+
+function getAdvisoryRiskBadgeMeta(riskLevel: string): { label: string; cls: string; icon: string } {
+  const val = String(riskLevel || '').trim();
+  if (val.includes('แจ้งเตือนสำคัญ')) {
+    return {
+      label: 'แจ้งเตือนสำคัญ',
+      cls: 'bg-rose-100 text-rose-700 border-rose-300',
+      icon: 'fa-triangle-exclamation',
+    };
+  }
+  if (val.includes('ควรระวัง')) {
+    return {
+      label: 'ควรระวัง',
+      cls: 'bg-amber-100 text-amber-800 border-amber-300',
+      icon: 'fa-circle-exclamation',
+    };
+  }
+  return {
+    label: val || 'ปกติ',
+    cls: 'bg-emerald-100 text-emerald-800 border-emerald-300',
+    icon: 'fa-circle-check',
+  };
+}
+
+function getCitationCatBadge(cat?: string): { label: string; cls: string } {
+  if (cat === 'accident') return { label: 'อุบัติเหตุ', cls: 'bg-rose-50 text-rose-700 border-rose-200' };
+  if (cat === 'fuel') return { label: 'ราคาน้ำมัน', cls: 'bg-orange-50 text-orange-700 border-orange-200' };
+  return { label: 'จราจร/ทางปิด', cls: 'bg-sky-50 text-sky-700 border-sky-200' };
+}
+
+function renderDriverAdvisoryResult(scope: 'home' | 'modal', data: DriverAdvisoryResponse): void {
+  const box = $id(`${scope}AdvResultBox`);
+  if (!box) return;
+
+  const risk = getAdvisoryRiskBadgeMeta(data.riskLevel);
+  const checkedDate = data.checkedAt ? new Date(data.checkedAt) : new Date();
+  const checkedLabel = Number.isNaN(checkedDate.getTime())
+    ? ''
+    : checkedDate.toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' }) + ' น.';
+
+  const pttLineItems: string[] = [];
+  if (data.pttHighlights?.dieselB7) {
+    pttLineItems.push(`ดีเซล B7: <strong>${Number(data.pttHighlights.dieselB7).toFixed(2)}</strong> บ./ล.`);
+  }
+  if (data.pttHighlights?.gasohol95) {
+    pttLineItems.push(`แก๊สโซฮอล์ 95: <strong>${Number(data.pttHighlights.gasohol95).toFixed(2)}</strong> บ./ล.`);
+  }
+
+  const sections = [
+    {
+      title: data.mode === 'daily' ? 'ภาพรวมเส้นทางวันนี้ (เขตสุขภาพที่ 8)' : 'เส้นทางหลัก & ระยะเวลาโดยประมาณ',
+      icon: 'fa-road text-moph-600',
+      bg: 'bg-white border-slate-200',
+      body: data.routeCorridor,
+    },
+    {
+      title: 'สภาพจราจร & ทางปิด / ซ่อมถนน',
+      icon: 'fa-traffic-light text-amber-600',
+      bg: 'bg-white border-amber-200',
+      body: data.trafficClosures,
+    },
+    {
+      title: 'ข่าวอุบัติเหตุ & จุดเสี่ยง',
+      icon: 'fa-car-burst text-rose-600',
+      bg: 'bg-white border-rose-200',
+      body: data.accidentsHazards,
+    },
+    {
+      title: 'ข่าวราคาน้ำมันขึ้น–ลง & ราคา ปตท.',
+      icon: 'fa-gas-pump text-orange-600',
+      bg: 'bg-white border-orange-200',
+      body: data.fuelNewsSummary || '',
+    },
+    {
+      title: 'สภาพอากาศ & น้ำท่วม',
+      icon: 'fa-cloud-rain text-sky-600',
+      bg: 'bg-white border-sky-200',
+      body: data.floodWeather,
+    },
+  ].filter((sec) => Boolean(sec.body && sec.body.trim()));
+
+  const validCitations = (data.citations || []).filter(
+    (c) => c && typeof c.url === 'string' && /^https?:\/\//i.test(c.url.trim())
+  );
+
+  box.innerHTML = `
+    <div class="space-y-3 text-xs">
+      <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200">
+        <div class="space-y-0.5">
+          <div class="font-heading font-bold text-slate-900 text-xs sm:text-sm flex flex-wrap items-center gap-1.5">
+            <i class="fa-solid fa-location-dot text-teal-600"></i>
+            <span>${escapeHtmlAttr(data.destination)}</span>
+            ${
+              data.mode === 'daily'
+                ? '<span class="px-2 py-0.5 rounded-full bg-teal-100 text-teal-800 text-[10px] font-bold">รายงานอัตโนมัติวันนี้</span>'
+                : ''
+            }
+          </div>
+          <div class="text-[11px] text-slate-500">
+            วันที่: <strong>${escapeHtmlAttr(data.dateRangeLabel || formatThaiDateShort(data.startDate))}</strong>
+            ${checkedLabel ? ` • อัปเดตเวลา ${escapeHtmlAttr(checkedLabel)}` : ''}
+          </div>
+        </div>
+        <div class="flex flex-wrap items-center gap-1.5">
+          ${
+            pttLineItems.length > 0
+              ? `<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-sky-200 bg-sky-50 text-[#0066B3] text-[11px]">
+                  <i class="fa-solid fa-gas-pump"></i> ปตท. ${pttLineItems.join(' • ')}
+                </span>`
+              : ''
+          }
+          <span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border font-heading font-bold text-[11px] ${risk.cls}">
+            <i class="fa-solid ${risk.icon}"></i> ระดับ: ${escapeHtmlAttr(risk.label)}
+          </span>
+        </div>
+      </div>
+
+      ${
+        sections.length > 0
+          ? `
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+          ${sections
+            .map(
+              (sec, idx) => `
+            <div class="rounded-xl border p-3 ${sec.bg} space-y-1 ${idx === sections.length - 1 && sections.length % 2 === 1 ? 'md:col-span-2' : ''}">
+              <div class="font-heading font-bold text-slate-800 flex items-center gap-1.5">
+                <i class="fa-solid ${sec.icon}"></i> ${escapeHtmlAttr(sec.title)}
+              </div>
+              <div class="text-slate-700 leading-relaxed">${formatAdvisoryTextHtml(sec.body)}</div>
+            </div>
+          `
+            )
+            .join('')}
+        </div>
+      `
+          : `
+        <div class="rounded-xl border border-slate-200 bg-white p-3 text-slate-700 leading-relaxed">
+          ${formatAdvisoryTextHtml(data.rawText)}
+        </div>
+      `
+      }
+
+      ${
+        data.driverTips && data.driverTips.trim()
+          ? `
+        <div class="rounded-xl border border-teal-200 bg-teal-50/80 p-3 space-y-1">
+          <div class="font-heading font-bold text-teal-900 flex items-center gap-1.5">
+            <i class="fa-solid fa-lightbulb text-amber-500"></i> คำแนะนำสำหรับพนักงานขับรถ
+          </div>
+          <div class="text-teal-950 leading-relaxed">${formatAdvisoryTextHtml(data.driverTips)}</div>
+        </div>
+      `
+          : ''
+      }
+
+      ${
+        validCitations.length > 0
+          ? `
+        <div class="pt-1 border-t border-slate-200/80 space-y-1.5">
+          <div class="text-[11px] font-semibold text-slate-500">
+            <i class="fa-solid fa-newspaper mr-1"></i> หัวข้อข่าวล่าสุด (คลิกเพื่ออ่านข่าวต้นฉบับ):
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+            ${validCitations
+              .slice(0, 6)
+              .map((c) => {
+                const catMeta = getCitationCatBadge(c.category);
+                return `
+              <a href="${escapeHtmlAttr(c.url.trim())}" target="_blank" rel="noopener noreferrer"
+                class="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-white hover:bg-teal-50 border border-slate-200 hover:border-teal-300 text-[11px] text-slate-700 hover:text-teal-800 transition">
+                <span class="flex items-center gap-1.5 min-w-0">
+                  <span class="px-1.5 py-0.5 rounded border text-[9px] font-bold shrink-0 ${catMeta.cls}">${catMeta.label}</span>
+                  <span class="truncate font-medium">${escapeHtmlAttr(c.title || c.url)}</span>
+                </span>
+                <i class="fa-solid fa-arrow-up-right-from-square text-[9px] text-slate-400 shrink-0"></i>
+              </a>
+            `;
+              })
+              .join('')}
+          </div>
+        </div>
+      `
+          : ''
+      }
+    </div>
+  `;
+}
+
+export async function runDriverAdvisorySearch(
+  scope: 'home' | 'modal',
+  bookingCtx?: BookingRecord
+): Promise<void> {
+  if (!isLoggedIn() || !appState.currentUser) {
+    showToast('กรุณาเข้าสู่ระบบก่อนใช้งานไกด์แนะนำเส้นทางค่ะ', 'warning');
+    openLoginModal();
+    return;
+  }
+  if (!canAccessMyJobs()) {
+    showToast('ฟีเจอร์ไกด์แนะนำเส้นทางสงวนสิทธิ์สำหรับพนักงานขับรถ หัวหน้างาน และ Super Admin ค่ะ', 'error');
+    return;
+  }
+
+  const destination = getVal(`${scope}AdvDestInput`).trim();
+  const startDate = getVal(`${scope}AdvDateInput`).trim();
+  if (destination.length < 2) {
+    showToast('กรุณาระบุสถานที่ปลายทางก่อนกดเช็กเส้นทางค่ะ', 'warning');
+    return;
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate)) {
+    showToast('กรุณาเลือกวันที่เดินทางให้ถูกต้องค่ะ', 'warning');
+    return;
+  }
+
+  if (scope === 'home') {
+    dailyBriefingState.customRouteMode = true;
+    const backBtn = $id('homeAdvBackDailyBtn');
+    if (backBtn) backBtn.classList.remove('hidden');
+  }
+
+  let matchedBooking = bookingCtx;
+  if (!matchedBooking && scope === 'home') {
+    const selectedId = getVal('homeAdvTripSelect');
+    if (selectedId) {
+      matchedBooking = appState.bookings.find((b) => b.id === selectedId);
+    }
+  }
+
+  const btn = $id(`${scope}AdvCheckBtn`) as HTMLButtonElement | null;
+  const resultBox = $id(`${scope}AdvResultBox`);
+  const originalBtnHtml = btn ? btn.innerHTML : '';
+
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> กำลังค้นหาเหตุการณ์...`;
+  }
+  if (resultBox) {
+    resultBox.innerHTML = `
+      <div class="p-4 text-center text-teal-800 space-y-1.5">
+        <i class="fa-solid fa-route fa-beat text-xl text-teal-600"></i>
+        <div class="font-heading font-semibold text-xs sm:text-sm">กำลังตรวจสอบข่าวจราจร ทางปิด อุบัติเหตุ ราคาน้ำมัน และสภาพอากาศปลายทาง...</div>
+        <div class="text-[11px] text-slate-500">ปลายทาง: ${escapeHtmlAttr(destination)} • วันที่ ${escapeHtmlAttr(formatThaiDateShort(startDate))}</div>
+      </div>
+    `;
+  }
+
+  try {
+    if (!getServerSessionBearerToken()) {
+      await syncServerRbacSession(appState.currentUser);
+    }
+    const payloadBody = JSON.stringify({
+      destination,
+      startDate,
+      endDate: matchedBooking?.endDate || startDate,
+      purpose: matchedBooking?.purpose || '',
+      vehicle: matchedBooking?.vehicle || '',
+    });
+
+    const callEndpoint = async () =>
+      fetch('/api/driver-advisory', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${getServerSessionBearerToken()}`,
+        },
+        body: payloadBody,
+      });
+
+    let resp = await callEndpoint();
+    if (resp.status === 401) {
+      await syncServerRbacSession(appState.currentUser);
+      if (getServerSessionBearerToken()) {
+        resp = await callEndpoint();
+      }
+    }
+
+    const resData = await resp.json().catch(() => null);
+    if (!resp.ok || !resData) {
+      const errMsg =
+        (resData && typeof resData.error === 'string' && resData.error) ||
+        'ไม่สามารถค้นหาข้อมูลเส้นทางและเหตุการณ์ล่าสุดได้ในขณะนี้ค่ะ';
+      if (resultBox) {
+        resultBox.innerHTML = `
+          <div class="rounded-xl border border-rose-200 bg-rose-50 p-3 text-rose-700 text-xs flex items-start gap-2">
+            <i class="fa-solid fa-circle-exclamation mt-0.5 shrink-0"></i>
+            <span>${escapeHtmlAttr(errMsg)}</span>
+          </div>
+        `;
+      }
+      showToast(errMsg, 'error');
+      return;
+    }
+
+    renderDriverAdvisoryResult(scope, resData as DriverAdvisoryResponse);
+  } catch (err) {
+    console.error('Driver advisory fetch error:', err);
+    const errMsg = 'เชื่อมต่อเซิร์ฟเวอร์สำหรับค้นหาเหตุการณ์เส้นทางไม่สำเร็จ กรุณาลองใหม่อีกครั้งค่ะ';
+    if (resultBox) {
+      resultBox.innerHTML = `
+        <div class="rounded-xl border border-rose-200 bg-rose-50 p-3 text-rose-700 text-xs flex items-start gap-2">
+          <i class="fa-solid fa-triangle-exclamation mt-0.5 shrink-0"></i>
+          <span>${escapeHtmlAttr(errMsg)}</span>
+        </div>
+      `;
+    }
+    showToast(errMsg, 'error');
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.innerHTML = originalBtnHtml;
+    }
+  }
+}
+
+dashboardHooks.refreshDriverAdvisoryTrips = populateDriverHomeAdvisoryTrips;
 
 // =========================================================================
 // 9. VEHICLE MILEAGE & FUEL CONTROL REGISTER (OFFICIAL A4 EXPORT)
@@ -273,6 +1065,10 @@ export async function saveLogbookHeaderSettings(): Promise<void> {
     openLoginModal();
     return;
   }
+  if (!canAccessAllReports() && !isVehicleSupervisor()) {
+    showToast('เฉพาะหัวหน้างานหรือผู้ได้รับสิทธิ์ทำรายงานเท่านั้นที่สามารถแก้ไขหัวกระดาษและผู้ลงนามรวมได้ค่ะ', 'error');
+    return;
+  }
   const key = getLogbookHeaderStorageKey();
   const payload: LogbookHeaderSettings = {
     id: key,
@@ -293,6 +1089,12 @@ export async function saveLogbookHeaderSettings(): Promise<void> {
     await window.CloudDB.saveLogbookSettings(payload);
   }
   renderLogbookPreviewAndList();
+  recordActivityLog(
+    'driver',
+    'ตั้งค่าหัวกระดาษ บก.06',
+    `บันทึกหัวกระดาษรายงานน้ำมัน (${payload.docNo || key})`,
+    key
+  );
   showToast('บันทึกค่าหัวกระดาษและผู้ลงนามเรียบร้อยแล้ว', 'success');
 }
 
@@ -304,8 +1106,16 @@ export function handleLogbookFilterChange(): void {
 export function populateLogBookingSelector(selectedBookingId = ''): void {
   const sel = $id('logBookingSelector') as HTMLSelectElement | null;
   if (!sel) return;
+  const driverOnlyScope =
+    appState.currentUser && !canAccessAllReports() && !isVehicleSupervisor() && !canDispatchVehicles();
   const sorted = [...appState.bookings]
-    .filter((b) => b.status !== 'rejected')
+    .filter((b) => {
+      if (b.status === 'rejected') return false;
+      if (driverOnlyScope) {
+        return stripThaiPrefix(b.driver) === stripThaiPrefix(appState.currentUser!.displayName);
+      }
+      return true;
+    })
     .sort((a, b) => (b.startDate || '').localeCompare(a.startDate || ''));
 
   sel.innerHTML =
@@ -320,15 +1130,35 @@ export function populateLogBookingSelector(selectedBookingId = ''): void {
 }
 
 export function openVehicleLogbookModal(linkedBookingId = '', defaultDocType = ''): void {
-  if (!isLoggedIn()) {
+  if (!isLoggedIn() || !appState.currentUser) {
     showToast('กรุณาเข้าสู่ระบบก่อนใช้งานบันทึกไมล์/น้ำมัน และแบบ บก. 06 ค่ะ', 'warning');
     openLoginModal();
     return;
   }
+  if (!canAccessLogbookAndForm4()) {
+    showToast('เฉพาะ Super Admin หัวหน้างาน และพนักงานขับรถเท่านั้นที่สามารถเข้าใช้งานบันทึกไมล์และ บก.06 ได้ค่ะ', 'error');
+    return;
+  }
+  const driverOnlyScope = !canAccessAllReports() && !isVehicleSupervisor() && !canDispatchVehicles();
+
   initLogbookMonthYearSelectors();
   populateLogBookingSelector(linkedBookingId);
   switchLogbookLeftTab('entry');
   resetLogbookEntryForm();
+
+  const headerTabBtn = $id('logTabBtn_header');
+  const quickSaveBtn = $id('bk06QuickHeaderSaveBtn');
+  const driverInputEl = $id('logDriverInput') as HTMLSelectElement | null;
+  if (headerTabBtn) headerTabBtn.classList.toggle('hidden', driverOnlyScope);
+  if (quickSaveBtn) quickSaveBtn.classList.toggle('hidden', driverOnlyScope);
+  if (driverInputEl) {
+    if (driverOnlyScope) {
+      setVal('logDriverInput', appState.currentUser.displayName);
+      driverInputEl.disabled = true;
+    } else {
+      driverInputEl.disabled = false;
+    }
+  }
 
   if (linkedBookingId) {
     setVal('logBookingSelector', linkedBookingId);
@@ -336,7 +1166,7 @@ export function openVehicleLogbookModal(linkedBookingId = '', defaultDocType = '
   }
 
   loadLogbookHeaderSettingsForSelection();
-  const targetDocType = defaultDocType || appState.activeLogbookDocType || 'bk06';
+  const targetDocType = defaultDocType || (driverOnlyScope ? 'fuel_usage' : appState.activeLogbookDocType || 'bk06');
   switchLogbookDocumentType(targetDocType);
 
   openModal('vehicleLogbookModal');
@@ -352,8 +1182,13 @@ export function resetLogbookEntryForm(): void {
   if (linkedBadge) linkedBadge.classList.add('hidden');
 
   const todayStr = new Date().toISOString().split('T')[0];
+  const driverOnlyScope =
+    appState.currentUser && !canAccessAllReports() && !isVehicleSupervisor() && !canDispatchVehicles();
   setVal('logVehicleInput', LOCKED_VEHICLES[0].name);
-  setVal('logDriverInput', LOCKED_DRIVERS[0].name);
+  setVal(
+    'logDriverInput',
+    driverOnlyScope && appState.currentUser ? appState.currentUser.displayName : LOCKED_DRIVERS[0].name
+  );
   setVal('logRequesterInput', isLoggedIn() && appState.currentUser ? appState.currentUser.displayName : '');
   setVal('logDestinationInput', '');
   setVal('logPurposeInput', '');
@@ -540,17 +1375,25 @@ export function recalcLogFuelBills(): void {
   );
 }
 
-export function saveVehicleLogEntry(e: Event): void {
+export async function saveVehicleLogEntry(e: Event): Promise<void> {
   e.preventDefault();
-  if (!isLoggedIn()) {
+  if (!isLoggedIn() || !appState.currentUser) {
     showToast('กรุณาเข้าสู่ระบบก่อนบันทึกเลขไมล์และน้ำมันค่ะ', 'warning');
     openLoginModal();
     return;
   }
+  if (!canAccessLogbookAndForm4()) {
+    showToast('คุณไม่มีสิทธิ์บันทึกเลขไมล์และน้ำมันค่ะ', 'error');
+    return;
+  }
+  const driverOnlyScope = !canAccessAllReports() && !isVehicleSupervisor() && !canDispatchVehicles();
   const entryId = getVal('logEntryId');
   const bookingId = getVal('logLinkedBookingId');
   const vehicle = getVal('logVehicleInput');
-  const driver = getVal('logDriverInput');
+  const driver = driverOnlyScope ? appState.currentUser.displayName : getVal('logDriverInput');
+  if (!(await authorizeServerAction('booking.closeTrip', { targetDriver: driver }))) {
+    return;
+  }
   const requester = getVal('logRequesterInput').trim();
   const destination = getVal('logDestinationInput').trim();
   const purpose = getVal('logPurposeInput').trim();
@@ -620,7 +1463,11 @@ export function saveVehicleLogEntry(e: Event): void {
     if (bk) {
       bk.distance = distance;
       if (fuelCost > 0) bk.fuelCost = fuelCost;
-      if (bk.status === 'approved') bk.status = 'completed';
+      if (bk.status === 'approved') {
+        bk.status = 'completed';
+        bk.closedBy = appState.currentUser.displayName;
+        bk.closedAt = new Date().toISOString();
+      }
       persistBookings(bk);
     }
   }
@@ -637,6 +1484,13 @@ export function saveVehicleLogEntry(e: Event): void {
   resetLogbookEntryForm();
   renderLogbookPreviewAndList();
   renderDashboard();
+  updateOperatorUIAndPermissions();
+  recordActivityLog(
+    'driver',
+    entryId ? 'แก้ไขเลขไมล์และบิลน้ำมัน' : 'บันทึกเลขไมล์และบิลน้ำมัน',
+    `${payload.destination || payload.vehicle} • เลขไมล์ ${payload.startMile.toLocaleString()}-${payload.endMile.toLocaleString()} (${payload.distance.toLocaleString()} กม.) • ค่าน้ำมัน ${payload.fuelCost.toLocaleString()} บ.`,
+    payload.bookingId || payload.id
+  );
   showToast(`บันทึกเลขไมล์ (${endMile.toLocaleString()}) และถ่ายโอนข้อมูลเข้าแบบฟอร์มเรียบร้อยแล้ว`, 'success');
 }
 
@@ -659,9 +1513,14 @@ export function getFilteredVehicleLogsForSelection(): VehicleLogEntry[] {
   const y = parseInt(getVal('logFilterYear'), 10);
   const veh = getVal('logFilterVehicle') || 'all';
   const budgetType = getVal('logFilterBudgetType') || 'all';
+  const driverOnlyScope =
+    appState.currentUser && !canAccessAllReports() && !isVehicleSupervisor() && !canDispatchVehicles();
 
   return appState.vehicleLogs
     .filter((lg) => {
+      if (driverOnlyScope && stripThaiPrefix(lg.driver) !== stripThaiPrefix(appState.currentUser!.displayName)) {
+        return false;
+      }
       const d = new Date(lg.departDate);
       if (isNaN(d.getTime())) return false;
       const matchMonth = d.getMonth() === m && d.getFullYear() === y;
@@ -968,9 +1827,19 @@ export function renderLogbookPreviewAndList(): void {
   setText('pLogTotalKm', usageTotalKm.toLocaleString());
 }
 
+export function canEditOrDeleteVehicleLog(lg: VehicleLogEntry): boolean {
+  if (!isLoggedIn() || !appState.currentUser) return false;
+  if (canAccessAllReports() || isVehicleSupervisor() || canDispatchVehicles()) return true;
+  return stripThaiPrefix(lg.driver) === stripThaiPrefix(appState.currentUser.displayName);
+}
+
 export function editVehicleLogEntry(logId: string): void {
   const lg = appState.vehicleLogs.find((item) => item.id === logId);
   if (!lg) return;
+  if (!canEditOrDeleteVehicleLog(lg)) {
+    showToast('คุณสามารถแก้ไขบันทึกเลขไมล์และบิลน้ำมันได้เฉพาะทริปที่ตนเองขับเท่านั้นค่ะ', 'error');
+    return;
+  }
   switchLogbookLeftTab('entry');
   setVal('logEntryId', lg.id);
   setVal('logLinkedBookingId', lg.bookingId || '');
@@ -1015,10 +1884,23 @@ export function editVehicleLogEntry(logId: string): void {
   showToast('โหลดข้อมูลเข้าฟอร์มแก้ไขด้านบนเรียบร้อยแล้ว', 'info');
 }
 
-export function deleteVehicleLogEntry(logId: string): void {
+export async function deleteVehicleLogEntry(logId: string): Promise<void> {
+  const lg = appState.vehicleLogs.find((item) => item.id === logId);
+  if (!lg) return;
+  if (!canEditOrDeleteVehicleLog(lg)) {
+    showToast('คุณสามารถลบบันทึกเลขไมล์และบิลน้ำมันได้เฉพาะทริปที่ตนเองขับเท่านั้นค่ะ', 'error');
+    return;
+  }
+  if (!(await authorizeServerAction('booking.closeTrip', { targetDriver: lg.driver }))) return;
   appState.vehicleLogs = appState.vehicleLogs.filter((item) => item.id !== logId);
   if (window.CloudDB) window.CloudDB.deleteVehicleLog(logId);
   renderLogbookPreviewAndList();
+  recordActivityLog(
+    'driver',
+    'ลบรายการบันทึกไมล์/น้ำมัน',
+    `ลบรายการบันทึก "${lg.destination || lg.vehicle}" (${formatThaiDateShort(lg.departDate)})`,
+    lg.bookingId || lg.id
+  );
   showToast('ลบรายการบันทึกไมล์/น้ำมันเรียบร้อยแล้ว', 'info');
 }
 
@@ -1159,6 +2041,8 @@ export function buildForm4RowsFromSystemData(): Form4Row[] {
   const y = parseInt(getVal('f4FilterYear'), 10);
   const veh = getVal('f4FilterVehicle') || LOCKED_VEHICLES[0].name;
   const dateMode = getVal('f4DateFormatSelect') || 'en';
+  const driverOnlyScope =
+    appState.currentUser && !canAccessAllReports() && !isVehicleSupervisor() && !canDispatchVehicles();
 
   const targetM = isNaN(m) ? appState.currentMonth : m;
   const targetY = isNaN(y) ? appState.currentYear : y;
@@ -1166,6 +2050,9 @@ export function buildForm4RowsFromSystemData(): Form4Row[] {
   const monthBookings = appState.bookings
     .filter((b) => {
       if (b.status === 'rejected' || b.vehicle !== veh || !b.startDate) return false;
+      if (driverOnlyScope && stripThaiPrefix(b.driver) !== stripThaiPrefix(appState.currentUser!.displayName)) {
+        return false;
+      }
       const s = new Date(b.startDate + 'T00:00:00');
       const e = new Date((b.endDate || b.startDate) + 'T23:59:59');
       const ms = new Date(targetY, targetM, 1, 0, 0, 0);
@@ -1215,6 +2102,9 @@ export function buildForm4RowsFromSystemData(): Form4Row[] {
   appState.vehicleLogs
     .filter((lg) => {
       if (usedLogIds.has(lg.id) || lg.vehicle !== veh) return false;
+      if (driverOnlyScope && stripThaiPrefix(lg.driver) !== stripThaiPrefix(appState.currentUser!.displayName)) {
+        return false;
+      }
       const d = new Date(lg.departDate);
       return !isNaN(d.getTime()) && d.getMonth() === targetM && d.getFullYear() === targetY;
     })
@@ -1294,6 +2184,10 @@ export function openForm4Modal(bookingId = ''): void {
     openLoginModal();
     return;
   }
+  if (!canAccessLogbookAndForm4()) {
+    showToast('เฉพาะ Super Admin หัวหน้างาน และพนักงานขับรถเท่านั้นที่สามารถเปิดแบบบันทึกการใช้รถ (แบบ 4) ได้ค่ะ', 'error');
+    return;
+  }
   initForm4MonthYearSelectors();
   populateForm4RecorderPresets();
 
@@ -1334,7 +2228,10 @@ export function handleForm4VehicleFilterChange(): void {
 export function loadForm4ForSelection(): void {
   const key = getForm4StorageKey();
   const saved = appState.form4Records && appState.form4Records[key];
-  if (saved && Array.isArray(saved.rows) && saved.rows.length > 0) {
+  const driverOnlyScope =
+    appState.currentUser && !canAccessAllReports() && !isVehicleSupervisor() && !canDispatchVehicles();
+
+  if (saved && Array.isArray(saved.rows) && saved.rows.length > 0 && !driverOnlyScope) {
     appState.currentForm4Rows = JSON.parse(JSON.stringify(saved.rows));
     if (saved.vehicleHeader) setVal('f4_vehicleHeader', saved.vehicleHeader);
     if (saved.recorderName && !formStateFlags.f4RecorderManualOverride) setVal('f4_recorderName', saved.recorderName);
@@ -1517,6 +2414,10 @@ export async function saveForm4ToCloud(): Promise<void> {
     openLoginModal();
     return;
   }
+  if (!canAccessAllReports() && !isVehicleSupervisor()) {
+    showToast('เฉพาะหัวหน้างานหรือผู้ได้รับสิทธิ์ทำรายงานเท่านั้นที่สามารถบันทึกแบบ 4 ส่วนกลางได้ค่ะ (พขร. สามารถสั่งพิมพ์หรือส่งออกเฉพาะส่วนของตนได้)', 'warning');
+    return;
+  }
   const key = getForm4StorageKey();
   const docPayload: Form4Record = {
     id: key,
@@ -1530,6 +2431,12 @@ export async function saveForm4ToCloud(): Promise<void> {
   if (window.CloudDB && typeof window.CloudDB.saveForm4Record === 'function') {
     await window.CloudDB.saveForm4Record(docPayload);
   }
+  recordActivityLog(
+    'driver',
+    'บันทึกแบบ 4 ส่วนกลาง',
+    `บันทึกแบบบันทึกการใช้รถ (${docPayload.vehicleHeader}) จำนวน ${docPayload.rows.length} แถว`,
+    key
+  );
   showToast('บันทึกแบบบันทึกการใช้รถ (แบบ 4) เรียบร้อยแล้ว', 'success');
 }
 

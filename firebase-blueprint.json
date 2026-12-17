@@ -30,13 +30,18 @@
         "phone": { "type": "string", "maxLength": 64 },
         "vehicle": { "type": "string", "maxLength": 200 },
         "driver": { "type": "string", "maxLength": 200 },
-        "status": { "type": "string", "enum": ["pending", "approved", "completed", "rejected"] },
+        "status": { "type": "string", "enum": ["pending", "pending_director", "approved", "completed", "rejected"] },
         "distance": { "type": "number" },
         "fuelCost": { "type": "number" },
         "hotel": { "type": "string", "maxLength": 500 },
+        "dispatchedBy": { "type": "string", "maxLength": 200 },
+        "dispatchedAt": { "type": "string", "maxLength": 64 },
         "approvedBy": { "type": "string", "maxLength": 200 },
         "actingDirector": { "type": "boolean" },
         "approvedAt": { "type": "string", "maxLength": 64 },
+        "closedBy": { "type": "string", "maxLength": 200 },
+        "closedAt": { "type": "string", "maxLength": 64 },
+        "rejectionReason": { "type": "string", "maxLength": 1000 },
         "isConflictConfirmed": { "type": "boolean" },
         "conflictNote": { "type": "string", "maxLength": 1000 },
         "createdAt": { "type": "string", "maxLength": 64 },
@@ -196,7 +201,20 @@
         "password": { "type": "string", "maxLength": 128 },
         "displayName": { "type": "string", "maxLength": 200 },
         "position": { "type": "string", "maxLength": 200 },
-        "role": { "type": "string", "enum": ["super_admin", "vehicle_admin", "user"] },
+        "role": { "type": "string", "enum": ["super_admin", "vehicle_admin", "driver", "user"] },
+        "driverType": { "type": "string", "enum": ["main", "reserve", "none"] },
+        "roleCustomized": { "type": "boolean" },
+        "permissions": {
+          "type": "object",
+          "properties": {
+            "dispatch": { "type": "boolean" },
+            "approve": { "type": "boolean" },
+            "reports": { "type": "boolean" },
+            "staff": { "type": "boolean" },
+            "announcement": { "type": "boolean" },
+            "drive": { "type": "boolean" }
+          }
+        },
         "isSystemRoot": { "type": "boolean" },
         "updatedByUid": { "type": "string", "maxLength": 128 },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -263,6 +281,36 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["orgCode", "id", "updatedByUid", "updatedAt"]
+    },
+    "ActivityLog": {
+      "title": "ActivityLog",
+      "description": "Immutable real-time audit log recording user actions for transparency.",
+      "type": "object",
+      "properties": {
+        "orgCode": { "type": "string", "enum": ["mhc8"] },
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorName": { "type": "string", "maxLength": 200 },
+        "actorRole": { "type": "string", "maxLength": 50 },
+        "category": { "type": "string", "enum": ["booking", "approval", "driver", "system"] },
+        "actionLabel": { "type": "string", "maxLength": 200 },
+        "detail": { "type": "string", "maxLength": 1000 },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "orgCode",
+        "id",
+        "actorName",
+        "actorRole",
+        "category",
+        "actionLabel",
+        "detail",
+        "createdAt",
+        "updatedByUid",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -305,6 +353,10 @@
     "/appConfig/{configId}": {
       "schema": { "$ref": "AppConfigDoc" },
       "description": "Announcement board, Telegram config, and seed state."
+    },
+    "/activityLogs/{logId}": {
+      "schema": { "$ref": "ActivityLog" },
+      "description": "Real-time activity audit trail showing who did what."
     }
   }
 }

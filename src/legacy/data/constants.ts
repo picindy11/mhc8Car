@@ -27,13 +27,42 @@ export interface OfficialInfo {
   isDefault: boolean;
 }
 
+export type UserRole = 'super_admin' | 'vehicle_admin' | 'driver' | 'user';
+export type DriverType = 'main' | 'reserve' | 'none';
+export type BookingStatus = 'pending' | 'pending_director' | 'approved' | 'completed' | 'rejected';
+export type DashboardRoom = 'home' | 'booking' | 'stats' | 'fuel';
+export type ActivityCategory = 'booking' | 'approval' | 'driver' | 'system';
+
+export interface ActivityLogEntry {
+  id: string;
+  actorName: string;
+  actorRole: UserRole | string;
+  category: ActivityCategory;
+  actionLabel: string;
+  detail: string;
+  targetId?: string;
+  createdAt: string;
+}
+
+export interface UserPermissions {
+  dispatch: boolean;
+  approve: boolean;
+  reports: boolean;
+  staff: boolean;
+  announcement: boolean;
+  drive: boolean;
+}
+
 export interface UserAccount {
   id: string;
   username: string;
   password: string;
   displayName: string;
   position: string;
-  role: 'super_admin' | 'vehicle_admin' | 'user' | string;
+  role: UserRole | string;
+  driverType?: DriverType;
+  roleCustomized?: boolean;
+  permissions?: UserPermissions;
   isSystemRoot: boolean;
 }
 
@@ -51,13 +80,18 @@ export interface BookingRecord {
   phone: string;
   vehicle: string;
   driver: string;
-  status: 'pending' | 'approved' | 'completed' | 'rejected' | string;
+  status: BookingStatus | string;
   distance: number;
   fuelCost: number;
   hotel: string;
+  dispatchedBy?: string;
+  dispatchedAt?: string;
   approvedBy?: string;
   actingDirector?: boolean;
   approvedAt?: string;
+  closedBy?: string;
+  closedAt?: string;
+  rejectionReason?: string;
   isConflictConfirmed?: boolean;
   conflictNote?: string;
   createdAt: string;
@@ -175,6 +209,8 @@ export interface PendingConflictBooking {
 }
 
 export interface AppState {
+  activeRoom: DashboardRoom;
+  activityFilter: 'all' | ActivityCategory;
   currentMonth: number;
   currentYear: number;
   selectedDateFilter: string | null;
@@ -184,6 +220,7 @@ export interface AppState {
   authorizedOfficials: OfficialInfo[];
   bookings: BookingRecord[];
   vehicleLogs: VehicleLogEntry[];
+  activityLogs: ActivityLogEntry[];
   logbookSettings: Record<string, LogbookHeaderSettings>;
   activeLogbookDocType: 'bk06' | 'fuel_usage' | 'fuel_purchase' | string;
   form4Records: Record<string, Form4Record>;
@@ -272,9 +309,9 @@ export const DEFAULT_STAFF_DIRECTORY: StaffMember[] = [
   { id: 'st_01', name: 'นางอรัญญา สมัครไทย', position: 'ผู้อำนวยการศูนย์สุขภาพจิตที่ 8', group: 'ผู้บริหาร', role: 'vehicle_admin' },
   { id: 'st_02', name: 'นางสาวมัณฑิกา ประชากิจ', position: 'นักวิชาการสาธารณสุขชำนาญการ', group: 'กลุ่มงานอำนวยการ', role: 'vehicle_admin' },
   { id: 'st_03', name: 'นางสาวกิชชญา ภูวดิษฐ์เดชากุล', position: 'นักวิชาการคอมพิวเตอร์ปฏิบัติการ', group: 'กลุ่มงานอำนวยการ', role: 'vehicle_admin' },
-  { id: 'st_04', name: 'นายปฏิพัทธ์ สอนสุภาพ', position: 'นักวิชาการเผยแพร่', group: 'กลุ่มงานอำนวยการ', role: 'vehicle_admin' },
-  { id: 'st_05', name: 'นายธีราวัฒน์ อาสนะ', position: 'พนักงานบริการ', group: 'กลุ่มงานอำนวยการ', role: 'vehicle_admin' },
-  { id: 'st_06', name: 'นายอัศวเทวินทร์ ไพบูลย์', position: 'พนักงานบริการ', group: 'กลุ่มงานอำนวยการ', role: 'vehicle_admin' },
+  { id: 'st_04', name: 'นายปฏิพัทธ์ สอนสุภาพ', position: 'นักวิชาการเผยแพร่', group: 'กลุ่มงานอำนวยการ', role: 'driver' },
+  { id: 'st_05', name: 'นายธีราวัฒน์ อาสนะ', position: 'พนักงานบริการ', group: 'กลุ่มงานอำนวยการ', role: 'driver' },
+  { id: 'st_06', name: 'นายอัศวเทวินทร์ ไพบูลย์', position: 'พนักงานบริการ', group: 'กลุ่มงานอำนวยการ', role: 'driver' },
   { id: 'st_07', name: 'นางสาวมาลินี พุทธมา', position: 'นักวิชาการสาธารณสุขปฏิบัติการ', group: 'กลุ่มงานวิชาการสุขภาพจิต', role: 'user' },
   { id: 'st_08', name: 'นางสาวสุภาพร วงศ์ษา', position: 'นักจิตวิทยาคลินิกปฏิบัติการ', group: 'กลุ่มงานบริการปรึกษาด้านสุขภาพจิต', role: 'user' },
   { id: 'st_09', name: 'นายกิตติพงษ์ ศรีบุญเรือง', position: 'นักจัดการงานทั่วไปปฏิบัติการ', group: 'กลุ่มงานอำนวยการ', role: 'user' },

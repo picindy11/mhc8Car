@@ -127,16 +127,16 @@ export const modalsAdminHtml = `
     </div>
 
     <!-- 1.5 Super Admin User Management Modal -->
-    <div id="userManagementModal" class="fixed inset-0 z-50 hidden bg-slate-900/75 backdrop-blur-sm flex items-center justify-center p-4">
-        <div class="bg-white rounded-2xl max-w-4xl w-full shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[90vh]">
+    <div id="userManagementModal" class="fixed inset-0 z-50 hidden bg-slate-900/75 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
+        <div class="bg-white rounded-2xl max-w-6xl w-full shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[92vh]">
             <div class="bg-slate-900 px-5 py-3.5 flex flex-wrap items-center justify-between gap-2 text-white shrink-0">
                 <div class="flex items-center gap-2.5">
                     <div class="w-9 h-9 rounded-xl bg-amber-500/20 text-amber-400 flex items-center justify-center">
                         <i class="fa-solid fa-users-cog text-lg"></i>
                     </div>
                     <div>
-                        <h3 class="font-heading font-bold text-base">จัดการระบบยูสเซอร์ รหัสผ่าน และระดับสิทธิ์ (เฉพาะแอดมินหลัก)</h3>
-                        <p class="text-[11px] text-slate-300">แก้ไขรหัสผ่านแอดมินหลัก (dmhmhc08) และกำหนดสิทธิ์แอดมินยานพาหนะ / ยูสเซอร์ทั่วไป</p>
+                        <h3 class="font-heading font-bold text-base">จัดการบัญชีผู้ใช้งาน กำหนดบทบาท และติ๊กสิทธิ์รายบุคคล (เฉพาะ Super Admin)</h3>
+                        <p class="text-[11px] text-slate-300">กำหนด 4 บทบาท (Super Admin / หัวหน้างาน / พนักงานขับรถ / ผู้ใช้งาน) ประเภท พขร. (หลัก/สำรอง) และติ๊กสิทธิ์ 6 รายการต่อบุคคลได้</p>
                     </div>
                 </div>
                 <div class="flex items-center gap-2">
@@ -150,43 +150,64 @@ export const modalsAdminHtml = `
             </div>
 
             <div class="p-4 bg-amber-50/70 border-b border-amber-200 shrink-0">
-                <form onsubmit="addNewUserAccount(event)" class="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
-                    <div class="sm:col-span-3">
-                        <label class="block text-[11px] font-bold text-slate-700 mb-0.5">ชื่อ-สกุล / ชื่อแสดง</label>
-                        <input type="text" id="newUsrDisplayName" required placeholder="เช่น นายสมชาย ใจดี" class="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white">
+                <form onsubmit="addNewUserAccount(event)" class="space-y-2.5">
+                    <div class="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
+                        <div class="sm:col-span-3">
+                            <label class="block text-[11px] font-bold text-slate-700 mb-0.5">ชื่อ-สกุล / ชื่อแสดง</label>
+                            <input type="text" id="newUsrDisplayName" required placeholder="เช่น นายสมชาย ใจดี" class="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white">
+                        </div>
+                        <div class="sm:col-span-2">
+                            <label class="block text-[11px] font-bold text-slate-700 mb-0.5">Username</label>
+                            <input type="text" id="newUsrUsername" required placeholder="user01" class="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white font-mono">
+                        </div>
+                        <div class="sm:col-span-2">
+                            <label class="block text-[11px] font-bold text-slate-700 mb-0.5">Password</label>
+                            <input type="text" id="newUsrPassword" required placeholder="รหัสผ่าน" class="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white font-mono">
+                        </div>
+                        <div class="sm:col-span-2">
+                            <label class="block text-[11px] font-bold text-slate-700 mb-0.5">บทบาท (Role)</label>
+                            <select id="newUsrRole" onchange="onNewUserRolePresetChange()" class="w-full rounded-lg border border-slate-300 px-2 py-1.5 text-xs bg-white font-semibold">
+                                <option value="user">ผู้ใช้งาน</option>
+                                <option value="driver">พนักงานขับรถ</option>
+                                <option value="vehicle_admin">หัวหน้างาน</option>
+                                <option value="super_admin">Super Admin</option>
+                            </select>
+                        </div>
+                        <div class="sm:col-span-2">
+                            <label class="block text-[11px] font-bold text-slate-700 mb-0.5">ประเภท พขร.</label>
+                            <select id="newUsrDriverType" class="w-full rounded-lg border border-slate-300 px-2 py-1.5 text-xs bg-white">
+                                <option value="none">ไม่ใช่ พขร.</option>
+                                <option value="main">พขร. หลัก (ร่วมสุ่ม)</option>
+                                <option value="reserve">พขร. สำรอง (ไม่ร่วมสุ่ม)</option>
+                            </select>
+                        </div>
+                        <div class="sm:col-span-1">
+                            <button type="submit" class="w-full py-1.5 px-2 bg-moph-600 hover:bg-moph-700 text-white rounded-lg text-xs font-heading font-semibold shadow-sm">
+                                + เพิ่ม
+                            </button>
+                        </div>
                     </div>
-                    <div class="sm:col-span-2">
-                        <label class="block text-[11px] font-bold text-slate-700 mb-0.5">Username</label>
-                        <input type="text" id="newUsrUsername" required placeholder="user01" class="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white font-mono">
-                    </div>
-                    <div class="sm:col-span-2">
-                        <label class="block text-[11px] font-bold text-slate-700 mb-0.5">Password</label>
-                        <input type="text" id="newUsrPassword" required placeholder="รหัสผ่าน" class="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white font-mono">
-                    </div>
-                    <div class="sm:col-span-3">
-                        <label class="block text-[11px] font-bold text-slate-700 mb-0.5">ตำแหน่ง & ระดับสิทธิ์</label>
-                        <select id="newUsrRole" class="w-full rounded-lg border border-slate-300 px-2 py-1.5 text-xs bg-white">
-                            <option value="user">ยูสเซอร์ธรรมดา (ขอรถ/แก้ของตน)</option>
-                            <option value="vehicle_admin">แอดมินยานพาหนะ (จัดรถ/แก้-ลบได้ทั้งหมด)</option>
-                            <option value="super_admin">แอดมินหลัก (จัดการยูสเซอร์ได้)</option>
-                        </select>
-                    </div>
-                    <div class="sm:col-span-2">
-                        <button type="submit" class="w-full py-1.5 px-3 bg-moph-600 hover:bg-moph-700 text-white rounded-lg text-xs font-heading font-semibold shadow-sm">
-                            + เพิ่มยูสเซอร์
-                        </button>
+                    <div class="flex flex-wrap items-center gap-3 bg-white/90 border border-amber-200 rounded-xl px-3 py-2 text-[11px]">
+                        <span class="font-bold text-slate-700">กำหนดสิทธิ์รายคน:</span>
+                        <label class="inline-flex items-center gap-1 cursor-pointer"><input type="checkbox" id="newUsrPerm_dispatch" class="rounded text-moph-600"> จัดรถ/คิว</label>
+                        <label class="inline-flex items-center gap-1 cursor-pointer"><input type="checkbox" id="newUsrPerm_approve" class="rounded text-emerald-600"> อนุมัติคำขอ</label>
+                        <label class="inline-flex items-center gap-1 cursor-pointer"><input type="checkbox" id="newUsrPerm_reports" class="rounded text-indigo-600"> รายงาน/บก.06/สรุปปี</label>
+                        <label class="inline-flex items-center gap-1 cursor-pointer"><input type="checkbox" id="newUsrPerm_staff" class="rounded text-sky-600"> รายชื่อบุคลากร</label>
+                        <label class="inline-flex items-center gap-1 cursor-pointer"><input type="checkbox" id="newUsrPerm_announcement" class="rounded text-amber-600"> ออกประกาศ</label>
+                        <label class="inline-flex items-center gap-1 cursor-pointer"><input type="checkbox" id="newUsrPerm_drive" class="rounded text-teal-600"> ขับรถ (งานของฉัน)</label>
                     </div>
                 </form>
             </div>
 
-            <div class="overflow-y-auto flex-1 p-4">
-                <table class="w-full text-left border-collapse text-xs">
+            <div class="overflow-auto flex-1 p-4">
+                <table class="w-full text-left border-collapse text-xs min-w-[920px]">
                     <thead>
                         <tr class="bg-slate-100 text-slate-700 font-heading border-b border-slate-200">
                             <th class="py-2 px-2.5">ชื่อ-สกุล / ตำแหน่ง</th>
                             <th class="py-2 px-2.5">Username</th>
                             <th class="py-2 px-2.5">รหัสผ่าน (Password)</th>
-                            <th class="py-2 px-2.5">ระดับสิทธิ์</th>
+                            <th class="py-2 px-2.5">บทบาท &amp; ประเภท พขร.</th>
+                            <th class="py-2 px-2.5">ติ๊กสิทธิ์เฉพาะรายบุคคล</th>
                             <th class="py-2 px-2.5 text-center">บันทึก / ลบ</th>
                         </tr>
                     </thead>
@@ -484,6 +505,89 @@ export const modalsAdminHtml = `
                     </button>
                 </div>
             </div>
+        </div>
+    </div>
+
+    <!-- 10. Driver "My Jobs" (งานของฉัน) Modal -->
+    <div id="myJobsModal" class="fixed inset-0 z-50 hidden bg-slate-900/75 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
+        <div class="bg-white rounded-2xl max-w-4xl w-full shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[90vh]">
+            <div class="bg-gradient-to-r from-moph-800 to-teal-700 px-5 py-3.5 flex flex-wrap items-center justify-between gap-2 text-white shrink-0">
+                <div class="flex items-center gap-2.5">
+                    <div class="w-9 h-9 rounded-xl bg-white/15 flex items-center justify-center">
+                        <i class="fa-solid fa-steering-wheel text-amber-300 text-lg"></i>
+                    </div>
+                    <div>
+                        <h3 class="font-heading font-bold text-base">งานของฉัน — ทริปที่ได้รับมอบหมาย</h3>
+                        <p id="myJobsModalSubtitle" class="text-[11px] text-teal-100">ดูตารางเดินทาง บันทึกเลขไมล์ แนบบิลน้ำมัน และปิดงานเมื่อกลับถึงศูนย์</p>
+                    </div>
+                </div>
+                <button type="button" onclick="closeModal('myJobsModal')" class="w-8 h-8 rounded-full hover:bg-white/20 flex items-center justify-center">
+                    <i class="fa-solid fa-xmark"></i>
+                </button>
+            </div>
+
+            <div class="px-4 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 shrink-0">
+                <div class="inline-flex bg-white p-1 rounded-xl border border-slate-200 text-xs font-heading font-semibold">
+                    <button type="button" id="myJobsTab_active" onclick="switchMyJobsFilter('active')" class="px-3 py-1.5 rounded-lg bg-moph-600 text-white shadow-xs transition">
+                        รอดำเนินการ / อนุมัติแล้ว
+                    </button>
+                    <button type="button" id="myJobsTab_completed" onclick="switchMyJobsFilter('completed')" class="px-3 py-1.5 rounded-lg text-slate-600 hover:bg-slate-50 transition">
+                        ปิดงานแล้ว
+                    </button>
+                    <button type="button" id="myJobsTab_all" onclick="switchMyJobsFilter('all')" class="px-3 py-1.5 rounded-lg text-slate-600 hover:bg-slate-50 transition">
+                        ทั้งหมด
+                    </button>
+                </div>
+
+                <div id="myJobsDriverFilterWrap" class="hidden flex items-center gap-2 text-xs">
+                    <label class="font-semibold text-slate-600">ดูงานของ พขร.:</label>
+                    <select id="myJobsDriverFilter" onchange="renderMyJobsModalContent()" class="rounded-lg border border-slate-300 px-2.5 py-1.5 bg-white font-semibold text-slate-700">
+                        <option value="all">พนักงานขับรถทุกคน</option>
+                    </select>
+                </div>
+            </div>
+
+            <div id="myJobsAdvisoryPanel" class="hidden border-b border-teal-200 bg-teal-50/70 p-4 space-y-3 shrink-0 max-h-[45vh] overflow-y-auto">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div class="flex items-center gap-2">
+                        <span class="w-7 h-7 rounded-lg bg-teal-600 text-white flex items-center justify-center text-xs shrink-0">
+                            <i class="fa-solid fa-route"></i>
+                        </span>
+                        <div>
+                            <h4 class="font-heading font-bold text-xs sm:text-sm text-teal-950">ไกด์แนะนำเส้นทาง &amp; เหตุการณ์วันเดินทาง (สำหรับ พขร.)</h4>
+                            <p id="modalAdvMetaLabel" class="text-[11px] text-teal-700">ข่าวจราจร อุบัติเหตุ ทางปิด/ซ่อมถนน น้ำท่วม และสภาพอากาศปลายทาง</p>
+                        </div>
+                    </div>
+                    <button type="button" onclick="toggleModalAdvisoryPanel(false)" class="px-2.5 py-1 rounded-lg bg-white border border-teal-200 text-slate-600 hover:text-slate-900 text-xs font-medium">
+                        <i class="fa-solid fa-chevron-up"></i> ย่อ/ปิด
+                    </button>
+                </div>
+
+                <div class="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
+                    <div class="sm:col-span-6">
+                        <label for="modalAdvDestInput" class="block text-[11px] font-semibold text-slate-600 mb-0.5">สถานที่ปลายทาง</label>
+                        <input type="text" id="modalAdvDestInput" placeholder="เช่น รพ.เลย จังหวัดเลย"
+                            class="w-full rounded-xl border border-teal-200 px-3 py-1.5 text-xs bg-white focus:ring-2 focus:ring-teal-500 outline-none">
+                    </div>
+                    <div class="sm:col-span-3">
+                        <label for="modalAdvDateInput" class="block text-[11px] font-semibold text-slate-600 mb-0.5">วันที่เดินทาง</label>
+                        <input type="date" id="modalAdvDateInput"
+                            class="w-full rounded-xl border border-teal-200 px-2.5 py-1.5 text-xs bg-white focus:ring-2 focus:ring-teal-500 outline-none">
+                    </div>
+                    <div class="sm:col-span-3">
+                        <button type="button" id="modalAdvCheckBtn" onclick="runDriverAdvisorySearch('modal')"
+                            class="w-full py-1.5 px-3 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-heading font-semibold shadow-xs transition flex items-center justify-center gap-1.5">
+                            <i class="fa-solid fa-magnifying-glass-location"></i> เช็กเหตุการณ์เส้นทาง
+                        </button>
+                    </div>
+                </div>
+
+                <div id="modalAdvResultBox" class="bg-white border border-teal-200 rounded-xl p-3 text-xs text-slate-600">
+                    กดปุ่ม <strong>"เช็กเส้นทาง &amp; เหตุการณ์"</strong> บนทริปด้านล่างเพื่อดูคำแนะนำการเดินทางค่ะ
+                </div>
+            </div>
+
+            <div id="myJobsListContainer" class="p-4 overflow-y-auto flex-1 space-y-3 bg-slate-50/50"></div>
         </div>
     </div>
 `;

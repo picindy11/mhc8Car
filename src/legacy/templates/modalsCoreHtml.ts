@@ -8,8 +8,8 @@ export const modalsCoreHtml = `
                         <i class="fa-solid fa-stamp text-lg text-amber-200"></i>
                     </div>
                     <div>
-                        <h3 class="font-heading font-bold text-base">พิจารณาอนุมัติ & จัดรถยนต์ราชการ</h3>
-                        <p class="text-[11px] text-emerald-100">สำหรับผู้มีสิทธิ์อนุญาต/สั่งใช้รถ (นางสาวมัณฑิกา / นางอรัญญา / หัวหน้ากลุ่มงานอำนวยการ)</p>
+                        <h3 class="font-heading font-bold text-base">จัดรถ &amp; พิจารณาอนุมัติ (ระบบ 2 ขั้นตอน)</h3>
+                        <p class="text-[11px] text-emerald-100">ขั้นที่ 1: หัวหน้างานจัดรถ/คนขับ → ส่ง ผอ. อนุมัติ (หรืออนุมัติทันทีหากได้รับมอบอำนาจ)</p>
                     </div>
                 </div>
                 <button type="button" onclick="closeModal('approvalDispatchModal')" class="w-8 h-8 rounded-full hover:bg-white/20 flex items-center justify-center">
@@ -75,17 +75,25 @@ export const modalsCoreHtml = `
                         </label>
                     </div>
                 </div>
+                <div id="appModalRejectionReasonWrap" class="pt-1 border-t border-slate-100">
+                    <label class="block text-xs font-bold text-slate-700 mb-1">หมายเหตุกรณีไม่อนุมัติ / คำแนะนำเพิ่มเติม (ถ้ามี)</label>
+                    <input type="text" id="appModalRejectionReason" placeholder="เช่น รถไม่ว่างในช่วงเวลาดังกล่าว หรือให้ปรับแผนการเดินทาง"
+                        class="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs bg-white focus:ring-2 focus:ring-rose-400 outline-none">
+                </div>
             </div>
 
             <div class="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 shrink-0">
-                <button type="button" onclick="rejectBookingFromModal()" class="px-3.5 py-2 rounded-xl border border-rose-300 bg-white hover:bg-rose-50 text-rose-700 text-xs font-heading font-semibold transition flex items-center gap-1.5">
+                <button type="button" id="appModalRejectBtn" onclick="rejectBookingFromModal()" class="px-3.5 py-2 rounded-xl border border-rose-300 bg-white hover:bg-rose-50 text-rose-700 text-xs font-heading font-semibold transition flex items-center gap-1.5">
                     <i class="fa-solid fa-ban"></i> ไม่อนุมัติคำขอ
                 </button>
-                <div class="flex items-center gap-2 ml-auto">
-                    <button type="button" onclick="closeModal('approvalDispatchModal')" class="px-4 py-2 rounded-xl border border-slate-300 bg-white text-slate-600 text-xs font-medium">
+                <div class="flex flex-wrap items-center gap-2 ml-auto">
+                    <button type="button" onclick="closeModal('approvalDispatchModal')" class="px-3.5 py-2 rounded-xl border border-slate-300 bg-white text-slate-600 text-xs font-medium">
                         ปิด
                     </button>
-                    <button type="button" onclick="confirmApproveAndDispatch()" class="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-heading font-semibold shadow-md transition flex items-center gap-1.5">
+                    <button type="button" id="appModalForwardDirectorBtn" onclick="confirmDispatchToDirector()" class="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-heading font-semibold shadow-sm transition flex items-center gap-1.5">
+                        <i class="fa-solid fa-paper-plane"></i> จัดรถ &amp; ส่ง ผอ. อนุมัติ
+                    </button>
+                    <button type="button" id="appModalApproveNowBtn" onclick="confirmApproveAndDispatch()" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-heading font-semibold shadow-md transition flex items-center gap-1.5">
                         <i class="fa-solid fa-circle-check"></i> อนุมัติและสั่งจ่ายรถทันที
                     </button>
                 </div>
@@ -172,7 +180,7 @@ export const modalsCoreHtml = `
                         <span class="font-heading font-bold text-xs text-amber-900">
                             <i class="fa-solid fa-file-pen text-amber-600"></i> ข้อมูลหัวเอกสาร แบบ บก. 06 (หรือคลิกแก้ในกระดาษขวา)
                         </span>
-                        <button type="button" onclick="saveLogbookHeaderSettings()" class="px-2 py-0.5 rounded bg-amber-600 hover:bg-amber-700 text-white text-[10px] font-semibold">
+                        <button type="button" id="bk06QuickHeaderSaveBtn" onclick="saveLogbookHeaderSettings()" class="px-2 py-0.5 rounded bg-amber-600 hover:bg-amber-700 text-white text-[10px] font-semibold">
                             บันทึกหัวกระดาษ
                         </button>
                     </div>
